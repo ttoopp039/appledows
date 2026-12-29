@@ -1,0 +1,60 @@
+# PodDesk v2 实施接口（以此为准）
+Python 3.13，所有跨模块消息为新 dict（不可二次修改），值只含 JSON 类型。错误用适合展示的简短中文，不传绝对路径及原始日志。所有用户操作由中央控制器在单线程排序。窗口 render(view) 接收完整快照。
+```
+view={
+ "demo":bool, "batch_rev":int, "files":[{"path":str,"name":str,"size":int}],
+ "targets":[{"key":str,"name":str,"protocol":"localsend"|"airdrop"}],
+ "offers":[{"key":str,"name":str,"summary":str,"protocol":str}],
+ "jobs":[{"key":str,"name":str,"summary":str,"protocol":str,"incoming":bool,
+          "phase":"queued|asking|sending|finishing|receiving|sent|stored|partial|declined|cancelled|unconfirmed|failed|interrupted",
+          "done":int,"total":int|null,"reason":str,"can_cancel":bool}],
+ "wifi":{"source":str,"current":str|null,"networks":[NETWORK],"busy":""|"scan"|"connect"|"disconnect","issue":str},
+ "airdrop_mode":"always|15min|off", "airdrop_seconds":int|null,
+ "awdl":"off|passive|starting|probing|expired|waiting|linked|retry|blocked", "can_wake":bool,
+ "pods":PODS, "notice":str, "folder":str, "radios":{"localsend":STATUS,"airdrop":STATUS,"ear":STATUS}
+}
+NETWORK={"key":str,"name":str,"signal":int|null,"security":str,"saved":bool,"password":bool,"open":bool,"supported":bool}
+STATUS={"enabled":bool,"detail":str}  # detail 直接显示
+PODS={"source":"none|demo|ble|windows|external|aap","link":"unavailable|waiting|starting|disconnected|nearby|paired|linked|syncing|ready|stale",
+ "epoch":str,"name":str,"model":str,"cells":[{"part":"left|right|case|headphone","pct":int|null,"charging":bool|null,"stale":bool}],
+ "in_ear":[bool|null,bool|null],"reported":MODE|null,"shown":MODE|null,"allowed":[MODE],"pending":MODE|null,
+ "case_event":str,"issue":str,"devices":[DEVICE],"searching"?:bool,"connecting"?:bool,"search_issue"?:str}
+DEVICE={"key":str,"name":str,"kind":"paired|found|broadcast","selected"?:bool,"audio"?:bool,"connected"?:bool,"active"?:bool,"control"?:bool,"stale"?:bool,"model"?:str} 
+# case_event 无则空串，有则唯一 id。devices 可选耳机列表，issue 直接显示。MODE="anc|transparency|adaptive|off"
+```
+## UI dispatch(dict)
+每条含 "op" 字段。其余参数按以下给定。中央自动分配命令 id。
+```
+stage(paths:[str]), remove(path:str), clear(), send(target:str,batch_rev:int), answer(offer:str,accept:bool),
+cancel(job:str), mode(epoch:str,mode:MODE), attach(device:str), toggle(module:"localsend|airdrop|ear",enabled:bool,allow_wake:bool=false),
+follow_ear(), ear_select(device:str), ear_search(), bluetooth_settings(),
+wifi(action:"scan"|"connect"|"disconnect",key?:str,password?:str),
+media(epoch:str,enabled:bool), wake(), airdrop(mode:"always|15min|off",allow_wake:bool=false),
+demo(enabled:bool), scenario(name:"overlap|unconfirmed|switch|readonly|headphone|offline"), open_folder()
+```
+真实桌面启动时发送一次 follow_ear，等待已配对且具备已知 AirPods AAP 节点的耳机连接 Windows。等待阶段仅读取已配对设备，不查询附近设备或打开系统蓝牙。确认连接后自动建立控制通道。关闭模块后停止跟随。投送和媒体联动仍须手动开启。演示与截图模式不触发自动跟随。点击「连接」或「连接控制」直接触发一次 attach，选择和搜索不会主动建立 Windows 音频连接。蓝牙耳机开关单击生效。点击发送、取消、开启 LocalSend、摘耳暂停、切换演示以及退出均直接执行。接收请求仍需主动选择接收或拒绝。已保存和免密码网络单击即连接，新密码只需提交一次。AirDrop 由时长菜单直接选择，无需再次确认。UI 不直接接触后端。
+
+开启 media 仅在本次真实 AAP 会话内有效。PODS 扩展字段 default_output、ear_detection、media、media_issue 分别表示已核实的默认输出、入耳检测三态、联动开关和诊断短句。case_hint 存在时，开盒来自身份未匹配的附近广播，界面只使用该提示，禁止拼接当前会话电量。AirDrop 在开关旁提示 Wi-Fi 可能短暂断开。仅在非演示模式选择常开或 15 分钟时传 allow_wake=true，服务会记住恢复状态。收到 ready 后给首次链路探测留出 1.5 秒，未连通时最多请求一次。关闭、演示、超时和换代撤销自动授权。wake 仅在 can_wake 为真且用户点击重连后调用。存在任何活跃传输或待答请求时禁止唤醒。实际网络可用性根据引擎报告决定。服务缺失或禁用时进入 blocked，禁止重复唤醒，保留对引擎真实链路恢复事件的处理。
+AirDrop 允许时长由控制器维护。always 在本次运行内常开，15min 从选择起计时 900 秒，每次重新选择都会重置。airdrop_seconds 向上取整，仅计时中有值。off 或计时结束时不允许新增收发，仍在传输的任务继续处理直到终态。控制器在最后一个任务结束后关闭引擎。旧 toggle 操作仍映射到常开和关闭。进入和退出演示、引擎停止时清空原计时。
+## Wi-Fi
+
+进入页面与点击刷新分别发出 scan。connect 使用当次扫描签发的网络 key，disconnect 的 key 是页面显示的当前连接名称，执行前均复核。NETWORK.password 为是否支持密码输入的布尔值。真实密码仅在连接命令中短暂使用，禁止将该命令原文写入任何日志、回执或快照。后台同一时间只处理一个请求，切换演示时撤销旧代回调。并发模式经核验的服务管道只发 wifi-scan、wifi-connect、wifi-disconnect，Windows 模式用 WLAN API。连接结果以实际状态为准。
+
+## 耳机
+
+启用真实耳机模块时使用 starting 表示正在检查蓝牙、请求开启或等待扫描就绪。Windows 报告蓝牙为 OFF 时，单次模块会话最多请求打开一次，最多等待 8 秒。仅在确认打开后启动 BLE 监听，启动中不显示不可用。失败时保留明确原因，后续只读检测可恢复。退出模块不切换系统蓝牙。演示不访问真实蓝牙。
+
+poddesk.ear.Ear(emit:Callable[[dict],None])。方法 start(standby:bool=false), search(), select(device:str), attach(device:str), set_mode(epoch:str,mode:str), close()。后台自有循环，方法短时非阻塞，close 可等待合理时间。发送 {"event":"pods","pods":PODS} 全量，或 {"event":"status","detail":str}。中央封装代次。select 仅指定已配对音频设备或预览临时广播，切换时释放旧控制会话。attach 只接受已配对的音频设备，必要时请求 Windows 重连，等待已配对设备的真实连接状态，并核实 AAP 服务节点。search 异步主动搜索经典蓝牙，配对由系统蓝牙设置完成。服务优先使用 PodDeskBluetooth 和同名 .Aap 管道，核对服务 PID，兼容旧 WPodsService。
+## 收发
+poddesk.drop.Drop(protocol:str,folder:str,emit:Callable[[dict],None]) 每协议单独实例。start(), send(job:str,target:str,paths:list[str]), answer(offer:str,accept:bool), cancel(job:str), close()。命令均由单独工作线程调用。发现目标和来件用各自的不透明 key（中央另包代次），发送 job 由中央提供，接收 job 用原始 offer 的 key。emit 字段如下。
+```
+{"event":"status","detail":str}
+{"event":"awdl","state":"ready|up|down"} # ready 仅表示进程就绪，up 表示接口可用
+{"event":"peer","key":str,"name":str}
+{"event":"gone","key":str}
+{"event":"offer","key":str,"name":str,"summary":str}
+{"event":"expired","key":str}
+{"event":"job","key":str,"phase":str,"done":int,"total":int|null,"reason":str,"can_cancel":bool} # 后四字段可省略，phase 如上
+{"event":"stopped","detail":str} # 不再可用，中央回收，所有目标过期
+```
+命令立即无效时 raise ValueError(中文)；已发出后按事件报告。没有 send 自动重试。后台不能泄露未授权身份或放宽入站接收条件。
