@@ -11,7 +11,9 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .files import Item, hold
-from . import wifi
+from . import wifi, audio, history
+
+DURATIONS = {f"{n}min": n * 60 for n in range(5, 31, 5)}
 
 MODULES = ("airdrop", "localsend", "ear")
 MODES = ("anc", "adaptive", "transparency", "off")
@@ -70,6 +72,17 @@ class Desk:
         self.airdrop_seconds = None
         self.wifi = wifi.empty()
         self.wifi_session = None
+        self.audio = audio.empty()
+        self.history = None
+        self.audio_session = None
+
+    def restore_history(self, path):
+        self.history = path
+        try:
+            self.jobs = history.read(path, FINAL, token)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            self.history = None
+            self.tell("无法读取本地记录，已保留原文件，当前仅显示本次传输")
 
     def view(self):
         def public(rows):
@@ -80,12 +93,12 @@ class Desk:
         if draining:
             radios["airdrop"] = dict(enabled=False, detail="已停止新投送，正在完成当前传输")
         return copy.deepcopy(dict(
-            demo=self.demo, wifi=self.wifi, batch_rev=self.batch, files=[i.as_view() for i in self.files],
+            demo=self.demo, wifi=self.wifi, audio=self.audio, batch_rev=self.batch, files=[i.as_view() for i in self.files],
             airdrop_mode=self.airdrop_mode, airdrop_seconds=self.airdrop_seconds,
             awdl=self.awdl, can_wake=self.awdl == "retry" and not self.active() and not self.offers,
             targets=public(t for t in self.targets.values() if not draining or t["protocol"] != "airdrop"),
             offers=public(self.offers.values()),
-            jobs=public(reversed(self.jobs.values())),
+            jobs=public(sorted(reversed(self.jobs.values()), key=lambda j: j["created"], reverse=True)),
             pods=dict(self.pods, media=self.media is not None, media_issue=self.media_error), notice=self.notice,
             folder=str(self.folder), radios=radios))
 
@@ -122,15 +135,17 @@ class Desk:
                    for j in self.jobs.values())
 
     def _set_airdrop(self, mode, allow_wake):
-        if mode not in ("always", "15min", "off"):
+        if mode not in ("always", "off") and mode not in DURATIONS:
             raise ValueError("请选择 AirDrop 允许时长")
         if mode == "off":
             self._close_airdrop()
             return
+        if self.wifi["busy"] not in ("", "scan", "status"):
+            raise ValueError("Wi-Fi 正在切换，请稍后开启 AirDrop")
         self._start("airdrop", allow_wake=allow_wake)
         self.airdrop_mode = mode
-        self.airdrop_seconds = 900 if mode == "15min" else None
-        self.airdrop_until = self.now() + 900 if mode == "15min" else None
+        self.airdrop_seconds = DURATIONS.get(mode)
+        self.airdrop_until = self.now() + self.airdrop_seconds if self.airdrop_seconds else None
 
     def _check_airdrop_time(self):
         if self.airdrop_until is None:
@@ -138,7 +153,7 @@ class Desk:
         remaining = math.ceil(self.airdrop_until - self.now())
         if remaining <= 0:
             self._close_airdrop()
-            self.tell("AirDrop 的 15 分钟已到，已停止新投送")
+            self.tell("AirDrop 定时已到，已停止新投送")
         elif remaining != self.airdrop_seconds:
             self.airdrop_seconds = remaining
             self.revision += 1
@@ -184,7 +199,7 @@ class Desk:
     def _wake(self):
         if self.demo or "airdrop" not in self.players or self.awdl not in ("probing", "retry"):
             return
-        if self.active() or self.offers:
+        if self.active() or self.offers or self.wifi["busy"]:
             self._wireless("retry", "有传输或收件请求，暂不切换无线接口")
             return
         from .radio import Radio, ServiceUnavailable
@@ -279,8 +294,12 @@ class Desk:
 
     def _wifi(self, cmd):
         action = cmd["action"]
-        if action not in ("scan", "connect", "disconnect"):
+        if action not in ("scan", "status", "connect", "disconnect", "power", "auto", "forget"):
             raise ValueError("不支持的 Wi-Fi 操作")
+        if action in ("power", "auto") and type(cmd.get("enabled")) is not bool:
+            raise ValueError("请选择开关状态")
+        if action not in ("scan", "status") and self.awdl in ("starting", "probing", "waiting"):
+            raise ValueError("请等待无线接口就绪")
         if self.wifi["busy"]:
             raise ValueError("请等待当前 Wi-Fi 操作完成")
         if not self.demo and (self.active() or self.offers):
@@ -291,11 +310,24 @@ class Desk:
                 "wifi", gen, dict(event="wifi", result=result)))
         self.wifi = dict(self.wifi, busy=action, issue="")
         try:
-            self.wifi_session.start(action, cmd.get("key"), cmd.get("password", ""))
+            value = cmd.get("password", "") if action == "connect" else cmd.get("enabled")
+            self.wifi_session.start(action, cmd.get("key"), value)
         except Exception:
             self.wifi = dict(self.wifi, busy="", issue="无法启动 Wi-Fi 操作")
 
+    def _audio(self, cmd):
+        if not self.audio_session:
+            gen = self.generations["audio"] = token()
+            self.audio_session = audio.Session(self.demo, lambda result: self.post(
+                "audio", gen, dict(event="audio", result=result)))
+        self.audio_session.submit(cmd)
+
     def close(self):
+        self.generations.pop("audio", None)
+        if self.audio_session:
+            self.audio_session.close()
+            self.audio_session = None
+        self.audio = audio.empty()
         self.generations.pop("wifi", None)
         if self.wifi_session:
             self.wifi_session.close()
@@ -308,7 +340,7 @@ class Desk:
         self.leases.clear()
 
     def _reset(self, demo):
-        if self.active():
+        if self.active() or self.offers or self.wifi["busy"] not in ("", "status", "scan"):
             raise ValueError("请等当前任务完成或取消后再切换")
         self.close()
         self.files.clear()
@@ -316,6 +348,8 @@ class Desk:
         self.job_ids.clear()
         self.batch += 1
         self.demo = demo
+        if self.history and not demo:
+            self.restore_history(self.history)
         if demo:
             from .demo import samples
             self.files = samples()
@@ -357,6 +391,11 @@ class Desk:
                 instance.scenario(name)
             if name == "unconfirmed":
                 self.tell("演示 · 选中任意目标发送，模拟最终回执丢失")
+        elif op == "audio":
+            self._audio(cmd)
+        elif op == "sound_settings":
+            if not self.demo:
+                os.startfile("ms-settings:sound")
         elif op == "wifi":
             self._wifi(cmd)
         elif op == "airdrop":
@@ -401,7 +440,7 @@ class Desk:
         elif op in ("clear", "remove"):
             self.files = [] if op == "clear" else [i for i in self.files if str(i.path) != cmd["path"]]
             self.batch += 1
-        elif op == "send":
+        elif op in ("send", "direct_send"):
             self._send(cmd)
         elif op == "answer":
             self._answer(cmd)
@@ -421,6 +460,9 @@ class Desk:
             if not self.demo:
                 self._start("ear", standby=True)
         elif op == "ear_search":
+            if self.pods["link"] == "waiting":
+                self._stop("ear")
+            self._start("ear")
             self.players["ear"].search()
         elif op in ("attach", "ear_select"):
             device = next((d for d in self.pods["devices"] if d["key"] == cmd["device"]), None)
@@ -449,37 +491,66 @@ class Desk:
             raise ValueError("不支持的操作")
 
     def _send(self, cmd):
-        if self.wifi["busy"] in ("connect", "disconnect"):
+        if self.wifi["busy"] not in ("", "scan", "status"):
             raise ValueError("Wi-Fi 正在切换，请稍后发送")
-        target = self.targets.get(cmd["target"])
-        if not target:
+        direct = cmd["op"] == "direct_send"
+        if direct:
+            paths = cmd["paths"]
+            if not isinstance(paths, list) or not 1 <= len(paths) <= 500:
+                raise ValueError("每次请选择 1 至 500 个文件")
+            items = [Item.read(path) for path in dict.fromkeys(paths)]
+            keys = [cmd["target"]]
+        else:
+            if not self.files or cmd["batch_rev"] != self.batch:
+                raise ValueError("待发批次已变化，请检查文件后重新发送")
+            items = list(self.files)
+            keys = list(dict.fromkeys(cmd["targets"])) if "targets" in cmd else [cmd["target"]]
+        if not keys or any(k not in self.targets for k in keys):
             raise ValueError("目标已离线或发生变化，请重新选择")
-        if not self.files or cmd["batch_rev"] != self.batch:
-            raise ValueError("待发批次已变化，请检查文件后重新发送")
-        m = target["protocol"]
-        if m == "airdrop" and self.airdrop_mode == "off":
+        if self.airdrop_mode == "off" and any(self.targets[k]["protocol"] == "airdrop" for k in keys):
             raise ValueError("AirDrop 已关闭")
-        raw = token()
-        lease = ExitStack() if self.demo else hold(self.files)
-        try:
-            self.players[m].send(raw, target["_raw"], [str(i.path) for i in self.files])
-        except Exception:
-            lease.close()
-            raise
-        label = self.files[0].path.name
-        if len(self.files) > 1:
-            label += f" 等 {len(self.files)} 个文件"
-        j = self._job(m, raw, target["name"], label, False)
-        j["total"] = sum(i.size for i in self.files)
-        self.leases[j["key"]] = lease
-        self.files.clear()
-        self.batch += 1
-        self.tell("已提交发送，等待对方响应")
+        if any(j.get("target") in keys and j["phase"] not in FINAL for j in self.jobs.values()):
+            raise ValueError("目标设备已有进行中的投送，请等待完成")
+        paths = [str(i.path) for i in items]
+        summary = items[0].path.name
+        if len(items) > 1:
+            summary += f" 等 {len(items)} 个文件"
+        submitted = 0
+        for key in keys:
+            target = self.targets[key]
+            m, raw = target["protocol"], token()
+            lease = ExitStack()
+            try:
+                if not self.demo:
+                    lease = hold(items)
+                self.players[m].send(raw, target["_raw"], paths.copy())
+            except Exception as exc:
+                lease.close()
+                reason = str(exc) if isinstance(exc, ValueError) else "无法提交，请核实设备和文件"
+                job = self._job(m, raw, target["name"], summary, False)
+                job.update(target=key, paths=paths)
+                self._update(job, dict(phase="failed", reason=reason))
+                continue
+            job = self._job(m, raw, target["name"], summary, False)
+            job.update(target=key, paths=paths, total=sum(i.size for i in items))
+            self.leases[job["key"]] = lease
+            submitted += 1
+        if submitted and not direct:
+            self.files.clear()
+            self.batch += 1
+        if not submitted:
+            self.tell(reason)
+        elif submitted != len(keys):
+            self.tell("部分任务未能提交，请查看传输记录，避免重复发送")
+        else:
+            self.tell("已提交发送，等待对方响应")
 
     def _answer(self, cmd):
         offer = self.offers[cmd["offer"]]
         m, raw = offer["protocol"], offer["_raw"]
         accept = cmd["accept"] is True
+        if accept and self.wifi["busy"] not in ("", "scan", "status"):
+            raise ValueError("Wi-Fi 正在切换，请稍后接收")
         self.players[m].answer(raw, accept)
         self.offers.pop(offer["key"])
         j = self._job(m, raw, offer["name"], offer["summary"], True)
@@ -488,7 +559,7 @@ class Desk:
 
     def _job(self, m, raw, name, summary, incoming):
         key = token()
-        job = dict(key=key, name=name, protocol=m, summary=summary, incoming=incoming,
+        job = dict(key=key, created=time.time(), paths=[], name=name, protocol=m, summary=summary, incoming=incoming,
                    phase="queued", done=0, total=None, reason="", can_cancel=False, _raw=raw)
         self.jobs[key] = job
         self.job_ids[(m, raw)] = key
@@ -505,6 +576,8 @@ class Desk:
             return
         if e.get("reason") == "unconfirmed":
             phase = "unconfirmed"
+        if phase == "stored":
+            job["paths"] = list(e.get("paths", []))
         job["phase"] = phase
         job["done"] = max(job["done"], e.get("done") or 0)
         job["total"] = e.get("total") or job["total"]
@@ -521,6 +594,11 @@ class Desk:
             finished = [k for k, j in self.jobs.items() if j["phase"] in FINAL]
             for key in finished[:-100]:
                 self.jobs.pop(key)
+            if self.history and not self.demo:
+                try:
+                    history.save(self.history, self.jobs, FINAL)
+                except (ValueError, OSError):
+                    self.tell("无法保存传输记录，请检查用户目录")
 
     def receive(self, m, generation, e):
         if m == "airdrop":
@@ -529,8 +607,14 @@ class Desk:
             return
         self.revision += 1
         kind = e["event"]
-        if m == "wifi" and kind == "wifi":
+        if m == "audio" and kind == "audio":
+            self.audio = e["result"]
+            if self.audio.get("issue") and not self.notice:
+                self.tell(self.audio["issue"])
+        elif m == "wifi" and kind == "wifi":
             self.wifi = e["result"]
+            if self.wifi.get("issue"):
+                self.tell(self.wifi["issue"])
         elif m == "airdrop" and kind == "offer" and self.airdrop_mode == "off":
             self._decline_airdrop(e["key"])
         elif kind == "awdl" and m == "airdrop" and not self.demo:
@@ -561,6 +645,8 @@ class Desk:
             elif (m, raw) not in self.job_ids:
                 key = key or token()
                 rows[key] = dict(key=key, _raw=raw, name=e["name"], protocol=m)
+                if kind == "peer":
+                    rows[key]["kind"] = e.get("kind", "unknown")
                 if kind == "offer":
                     rows[key]["summary"] = e["summary"]
         elif kind == "job":

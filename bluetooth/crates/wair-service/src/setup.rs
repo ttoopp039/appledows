@@ -33,8 +33,8 @@ use crate::log_file::{self, LogFile};
 
 /// The Windows service's name (`ServiceSetup.Name`).
 pub const NAME: &str = wair_ipc::SERVICE_NAME;
-const DISPLAY_NAME: &str = "PodDesk Bluetooth Service";
-const DESCRIPTION: &str = "Provides the local Bluetooth control channel for PodDesk.";
+const DISPLAY_NAME: &str = "appledows Bluetooth Service";
+const DESCRIPTION: &str = "Provides the local Bluetooth control channel for appledows.";
 /// The service's state under HKLM (`RadioDriver.StateKey`).
 pub const STATE_KEY: &str = r"SOFTWARE\PodDeskBluetooth\Service";
 pub const USAGE: &str = "usage: poddesk-bluetooth.exe [--install | --stop | --uninstall | --restore-native | --replug | --guard | --status]";
@@ -670,14 +670,14 @@ mod tests {
                 "obj=",
                 "LocalSystem",
                 "DisplayName=",
-                "PodDesk Bluetooth Service"
+                "appledows Bluetooth Service"
             ]
         );
         assert_eq!(install_args(true, bin)[0], "config");
         assert_eq!(install_args(true, bin)[1..], install_args(false, bin)[1..]);
         assert_eq!(
             description_args(),
-            ["description", "PodDeskBluetooth", "Provides the local Bluetooth control channel for PodDesk."]
+            ["description", "PodDeskBluetooth", "Provides the local Bluetooth control channel for appledows."]
         );
         assert_eq!(
             failure_args(bin),

@@ -1,4 +1,4 @@
-"""PodDesk desktop. All device and protocol effects go through dispatch."""
+"""appledows desktop. All device and protocol effects go through dispatch."""
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt
@@ -63,7 +63,7 @@ class MainWindow(QMainWindow):
         self.dismissed = None
         self.hidden_notice = ""
         self.cache = {}
-        self.setWindowTitle("PodDesk")
+        self.setWindowTitle("appledows")
         self.setWindowIcon(icon("logo", TEAL, 48))
         self.setStyleSheet(STYLES)
         self.airdrop_menu = QMenu(self)
@@ -83,7 +83,7 @@ class MainWindow(QMainWindow):
         side = box(margin=(14, 26, 14, 16), space=7, style="rail")
         side.setFixedWidth(184)
         put(side, put(row((9, 0, 0, 28), 8), glyph("logo", MINT, 30),
-                      label("PodDesk", 21, "#ffffff", True), 1))
+                      label("appledows", 21, "#ffffff", True), 1))
         self.nav = {}
         shortcuts = {"send": 1, "pods": 2, "history": 3, "settings": 4, "wifi": 5}
         for page, (name, symbol) in PAGES.items():

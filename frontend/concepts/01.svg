@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <title>appledows 01</title>
+  <defs>
+    <linearGradient id="g0" x1="100%" x2="0%" y2="100%">
+      <stop stop-color="#32b799"/>
+      <stop offset="1" stop-color="#077362"/>
+    </linearGradient>
+    <linearGradient id="g1" x2="70%" y2="100%">
+      <stop stop-color="#60debc"/>
+      <stop offset="1" stop-color="#26b597"/>
+    </linearGradient>
+    <linearGradient id="g2" x2="70%" y2="100%">
+      <stop stop-color="#2bc4aa"/>
+      <stop offset="1" stop-color="#079580"/>
+    </linearGradient>
+    <linearGradient id="g3" x2="70%" y2="100%">
+      <stop stop-color="#1caa90"/>
+      <stop offset="1" stop-color="#0a7d70"/>
+    </linearGradient>
+    <linearGradient id="g4" x2="70%" y2="100%">
+      <stop stop-color="#0b897a"/>
+      <stop offset="1" stop-color="#085648"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#g0)" d="M48.5 21.4C49 10.8 58.9 2.3 73.9 2.3C73.2 13.3 63 21.8 48.5 21.4Z"/>
+  <path fill="url(#g1)" d="M47.5 29Q47.5 27.7 46.2 27.3C40.6 25.5 35.4 22.4 28.6 22.9C13.6 24 5.3 37.4 7.3 57.5Q7.5 59.3 9.4 59.3H45.5Q47.5 59.3 47.5 57.3Z"/>
+  <path fill="url(#g2)" d="M52.5 29Q52.5 27.7 53.9 27.2C60.4 24.9 66.2 21.4 73 22.3C87.1 24 95.3 38.3 92.7 57.6Q92.5 59.3 90.6 59.3H54.5Q52.5 59.3 52.5 57.3Z"/>
+  <path fill="url(#g3)" d="M10.8 64.3Q8.7 64.3 9.3 66.4C13.1 80.4 23.7 97.7 33.3 97.7C37.9 97.7 41.3 94.9 46.1 94.1Q47.5 93.8 47.5 92.3V66.3Q47.5 64.3 45.5 64.3Z"/>
+  <path fill="url(#g4)" d="M54.5 64.3H89Q91.1 64.3 90.5 66.4C86.3 81.3 75.8 97.4 66.1 97.4C61.7 97.4 57.7 94.7 53.9 94Q52.5 93.7 52.5 92.2V66.3Q52.5 64.3 54.5 64.3Z"/>
+</svg>

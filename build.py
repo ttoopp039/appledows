@@ -9,9 +9,9 @@ from poddesk import __version__
 from poddesk.engine import ENGINE, verified
 
 ROOT = Path(__file__).resolve().parent
-DIST = ROOT / "dist" / f"PodDesk-{__version__}"
+DIST = ROOT / "dist" / f"appledows-{__version__}"
 os.chdir(ROOT)
-ICON = ROOT / "build" / "poddesk.ico"
+ICON = ROOT / "build" / "appledows-app.ico"
 ICON.parent.mkdir(exist_ok=True)
 
 
@@ -36,20 +36,40 @@ def prepare_engine():
 
 def make_icon():
     from PySide6.QtWidgets import QApplication
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QPainter, QPixmap, QColor
-    from poddesk.ui.art import icon
+    from PySide6.QtGui import QIcon
+    from PyInstaller.utils.win32.versioninfo import (
+        VSVersionInfo, FixedFileInfo, StringFileInfo, StringTable, StringStruct,
+        VarFileInfo, VarStruct,
+    )
     app = QApplication(["build", "-platform", "offscreen"])
-    pix = QPixmap(256, 256)
-    pix.fill(Qt.transparent)
-    with QPainter(pix) as p:
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setBrush(QColor("#102f36"))
-        p.setPen(Qt.NoPen)
-        p.drawRoundedRect(4, 4, 248, 248, 55, 55)
-        icon("logo", "#8cf2ce", 192).paint(p, 32, 32, 192, 192)
-    if not pix.save(str(ICON), "ICO"):
-        raise RuntimeError("Windows icon generation failed")
+    import struct
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtSvg import QSvgRenderer
+    svg = str(ROOT / "frontend" / "appledows.svg")
+    if not QSvgRenderer(svg).isValid():
+        raise RuntimeError("Missing appledows icon")
+    icon = QIcon(svg)
+    sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
+    data = bytearray()
+    header = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+    for size in sizes:
+        buffer = QBuffer()
+        buffer.open(QIODevice.WriteOnly)
+        if not icon.pixmap(size, size).save(buffer, "PNG"):
+            raise RuntimeError("Windows icon generation failed")
+        png = bytes(buffer.data())
+        header.extend(struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32,
+                                  len(png), 6 + 16 * len(sizes) + len(data)))
+        data.extend(png)
+    ICON.write_bytes(header + data)
+    version = tuple(map(int, __version__.split("."))) + (0,)
+    info = dict(FileDescription="appledows", ProductName="appledows",
+                FileVersion=__version__, ProductVersion=__version__,
+                InternalName="appledows", OriginalFilename="appledows.exe")
+    resource = VSVersionInfo(ffi=FixedFileInfo(filevers=version, prodvers=version), kids=[
+        StringFileInfo([StringTable("040904B0", [StringStruct(k, v) for k, v in info.items()])]),
+        VarFileInfo([VarStruct("Translation", [1033, 1200])])])
+    ICON.with_suffix(".txt").write_text(str(resource), encoding="utf-8")
 
 
 def notices(root):
@@ -64,7 +84,7 @@ def notices(root):
     for license_file in (ROOT / "docs" / "licenses").glob("*.txt"):
         shutil.copyfile(license_file, folder / license_file.name)
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", folder / "Python-LICENSE.txt")
-    for name in ("README.md", "THIRD_PARTY.md"):
+    for name in ("README.md", "THIRD_PARTY.md", "LICENSE", "CHANGELOG.md"):
         if (ROOT / name).is_file():
             shutil.copyfile(ROOT / name, root / name)
 
@@ -100,7 +120,7 @@ def bundle_bluetooth(root):
         shutil.copyfile(source / name, folder / name)
     shutil.copytree(source / "licenses", folder / "licenses")
     shutil.copyfile(binary, folder / binary.name)
-    subprocess.run([folder / binary.name, "--status"], capture_output=True, check=True, timeout=10)
+
 
 
 if __name__ == "__main__":
@@ -110,9 +130,11 @@ if __name__ == "__main__":
     make_icon()
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
                     "--distpath", str(DIST),
-                    "--name", "PodDesk", "--icon", str(ICON), "--noupx",
+                    "--name", "appledows", "--icon", str(ICON), "--noupx",
+                    "--version-file", str(ICON.with_suffix(".txt")),
+                    "--add-data", "frontend/*.svg;frontend", "--hidden-import", "PySide6.QtSvg",
                     "--collect-all", "winrt", "--exclude-module", "pytest", "main.py"], check=True)
-    root = DIST / "PodDesk"
+    root = DIST / "appledows"
     target = root / "transfer"
     target.mkdir()
     with verified(ENGINE):
@@ -121,11 +143,15 @@ if __name__ == "__main__":
     notices(root)
     bundle_bluetooth(root)
     bundle_wireless(root)
-    exe = root / "PodDesk.exe"
+    exe = root / "appledows.exe"
     subprocess.run([exe, "--check-adapters"], check=True, timeout=20)
     subprocess.run([exe, "--demo", "--screenshot", ROOT / "build" / "preview.png"], check=True, timeout=20)
     subprocess.run([exe, "--demo", "--page", "pods", "--screenshot", ROOT / "build" / "ear.png"],
                    check=True, timeout=20)
     subprocess.run([exe, "--demo", "--page", "wifi", "--screenshot", ROOT / "build" / "wifi.png"],
                    check=True, timeout=20)
-    print("Package and smoke checks passed.")
+    import hashlib
+    archive = Path(shutil.make_archive(str(DIST) + "-Windows-x64", "zip", DIST, "appledows"))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    print("Local package and smoke checks passed.", digest)

@@ -152,7 +152,7 @@ $guard=[IO.File]::Open((Join-Path $dest 'setup.lock'),'OpenOrCreate','ReadWrite'
 $changed=$false
 try {
     Write-Stage "$Action preflight"
-    if (Get-Process -Name 'nekodrop','nekodrop-gpui','PodDesk' -ErrorAction SilentlyContinue) {
+    if (Get-Process -Name 'nekodrop','nekodrop-gpui','PodDesk','appledows' -ErrorAction SilentlyContinue) {
         Write-Stage 'Close desktop clients before changing wireless service'
         exit 11
     }
@@ -162,7 +162,7 @@ try {
     $tapGuid=$tap.InterfaceGuid
     $initialAlias=$tap.Name
     if ($Action -eq 'Restore') {
-        if (!$current) {throw 'PodDesk Wireless not installed'}
+        if (!$current) {throw 'appledows Wireless not installed'}
         Restore-Owner
         exit 0
     }
@@ -234,15 +234,15 @@ try {
     Set-StationAlias 'poddesk'
     Assert-StationLookup
     if (!$current) {
-        New-Service -Name $name -BinaryPathName ('"'+$exe+'"') -DisplayName 'PodDesk Wireless' -StartupType Automatic -Description 'PodDesk Wi-Fi station and AWDL virtual adapter service' | Out-Null
+        New-Service -Name $name -BinaryPathName ('"'+$exe+'"') -DisplayName 'appledows Wireless' -StartupType Automatic -Description 'appledows Wi-Fi station and AWDL virtual adapter service' | Out-Null
     } else { Set-Service -Name $name -StartupType Automatic }
     & $sc failure $name reset= 86400 actions= restart/5000/restart/30000 | Out-Null
     if ($LASTEXITCODE -ne 0) {throw 'SCM recovery configuration failed'}
-    Write-Stage 'Starting PodDesk Wireless'
+    Write-Stage 'Starting appledows Wireless'
     Start-Service -Name $name
     Wait-Radio $name $minimum
     if ((Get-OwnerService $old).StartMode -ne 'Disabled') {throw 'Legacy owner was re-enabled'}
-    Write-Stage 'PodDesk Wireless ready'
+    Write-Stage 'appledows Wireless ready'
     exit 0
 } catch {
     $line=$_.InvocationInfo.ScriptLineNumber
@@ -260,7 +260,7 @@ try {
                 Set-Service -Name $name -StartupType Automatic
                 Start-Service -Name $name
                 Wait-Radio $name $minimum $initialAlias
-                Write-Stage 'Previous PodDesk build restored'
+                Write-Stage 'Previous service build restored'
             } else { Restore-Owner }
         } catch {
             Write-Stage "Recovery requires attention at line $($_.InvocationInfo.ScriptLineNumber)"

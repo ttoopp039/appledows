@@ -1,4 +1,4 @@
-"""Visual primitives shared by the PodDesk panels."""
+"""Visual primitives shared by the appledows panels."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (

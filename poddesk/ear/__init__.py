@@ -1,4 +1,4 @@
-"""Non-blocking PodDesk ear interface. A single worker owns every session transition."""
+"""Non-blocking appledows ear interface. A single worker owns every session transition."""
 from __future__ import annotations
 
 from collections import Counter
@@ -19,7 +19,7 @@ def _background(fn, *args):
             result.set_result(fn(*args))
         except Exception as exc:
             result.set_exception(exc)
-    threading.Thread(target=run, daemon=True, name="PodDesk-Bluetooth").start()
+    threading.Thread(target=run, daemon=True, name="appledows-Bluetooth").start()
     return result
 
 
@@ -78,7 +78,7 @@ class Ear:
     def __init__(self, emit):
         self.emit = emit
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._work, name="PodDesk-ear", daemon=True)
+        self._thread = threading.Thread(target=self._work, name="appledows-ear", daemon=True)
         self._commands = Queue(maxsize=16)
         self._observations = Queue(maxsize=128)
         self._nearby = Nearby()
@@ -369,7 +369,7 @@ class Ear:
         elif device.product is None:
             issue = "系统蓝牙已连接，未检测到 AirPods 控制服务"
         elif not self._service:
-            issue = "系统蓝牙已连接，PodDesk 蓝牙服务未运行，无法读取精确电量或切换模式"
+            issue = "系统蓝牙已连接，appledows 蓝牙服务未运行，无法读取精确电量或切换模式"
         else:
             issue = "自动连接未完成，可点击「连接控制」重试"
         return snapshot(name=device.name, model=PRODUCT.get(device.product, ""), source="windows",
@@ -411,7 +411,7 @@ class Ear:
                     view["link"] = "unavailable" if self._scan_issue else "starting"
                     view["issue"] = self._scan_issue
             if self._ble_ready and not self._service and not view["issue"]:
-                view["issue"] = "PodDesk 蓝牙服务未运行，控制功能不可用"
+                view["issue"] = "appledows 蓝牙服务未运行，控制功能不可用"
         # A nearby broadcast is not evidence about the linked pair. Announce a
         # lid separately and never overwrite the connected pair's AAP battery.
         if view["source"] in ("external", "windows", "aap"):

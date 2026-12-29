@@ -47,7 +47,7 @@ class Media:
         self.failed = failed
         self.closed = threading.Event()
         self.sample = (0, None)
-        self.thread = threading.Thread(target=self._work, daemon=True, name="PodDesk-media")
+        self.thread = threading.Thread(target=self._work, daemon=True, name="appledows-media")
         self.thread.start()
 
     def update(self, p):

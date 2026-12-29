@@ -8,10 +8,12 @@ from .core import Desk, native
 
 
 class Runtime:
-    def __init__(self, folder: Path, factory=native):
+    def __init__(self, folder: Path, factory=native, *, history=None):
         self.mailbox = queue.SimpleQueue()
         self.model = Desk(folder, self.post, factory)
-        self.thread = threading.Thread(target=self.run, name="PodDesk", daemon=True)
+        if history:
+            self.model.restore_history(history)
+        self.thread = threading.Thread(target=self.run, name="appledows", daemon=True)
         self.lock = threading.Lock()
         self.latest = None
 

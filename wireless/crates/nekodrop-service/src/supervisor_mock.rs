@@ -1524,7 +1524,7 @@ fn control_contract() {
     let snapshot = s.snapshot();
     assert_eq!(snapshot["channelWidth"], 0);
     assert_eq!(snapshot["supportedWidths"], json!([20, 40, 80]));
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback concurrentSupported networks known";
+    let expected="event radio mode modeChanging stationEnabled stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback concurrentSupported networks known";
     assert_eq!(snapshot["keepBleBeaconDuringTransfer"], false);
     assert_eq!(
         snapshot.as_object().unwrap().len(),
@@ -2963,4 +2963,20 @@ fn intel_9560_joins_wifi_concurrently_on_both_awdl_and_cross_channels() {
         assert_eq!(s.lock().effective_mode(), NetMode::Concurrent, "channel {channel}");
         assert_eq!(s.snapshot()["concurrentFallback"], "", "channel {channel}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn station_power() {
+    let (s, h, t) = setup(ServiceConfig { mode: NetMode::Concurrent, ..Default::default() }, ChipKind::Iwx);
+    boot(&s, &h, t);
+    let send = |cmd| s.dispatch(1, &cmd, t);
+    send(json!({"do":"wifi-power","on":false}));
+    assert_eq!(s.snapshot()["stationEnabled"], false);
+    assert_eq!(send(json!({"do":"wifi-connect","ssid":"Cafe"}))[0]["error"], "station disabled");
+    s.tick(t);
+    h.line("ready on channel 6");
+    s.tick(t);
+    send(json!({"do":"wifi-power","on":true}));
+    assert_eq!(s.snapshot()["stationEnabled"], true);
 }

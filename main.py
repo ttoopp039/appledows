@@ -1,16 +1,21 @@
-"""PodDesk Windows desktop entry point. Follow connected AirPods without powering on the radio."""
+"""appledows Windows desktop entry point. Follow connected AirPods without powering on the radio."""
 import argparse
 import os
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QEvent, QTimer, QLockFile, QStandardPaths, Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 
 from poddesk.runtime import Runtime
-from poddesk.ui import ACTIVE, MainWindow
-from poddesk.ui.art import icon
+from poddesk import __version__
+from frontend.desktop import ACTIVE, MainWindow
+from frontend.preview import LOGO, set_taskbar_icon
+
+
+def icon():
+    return QIcon(str(LOGO))
 
 
 def arguments():
@@ -27,9 +32,17 @@ class Desktop(QObject):
     def __init__(self, app, args):
         super().__init__(app)
         self.app, self.args = app, args
-        folder = Path(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)) / "PodDesk"
-        self.runtime = Runtime(folder)
-        self.widget = MainWindow(self.runtime.dispatch, offline=bool(args.screenshot))
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)) / "appledows"
+        legacy = folder.with_name("PodDesk")
+        if legacy.is_dir():
+            folder = legacy
+        data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
+        self.runtime = Runtime(folder, history=None if args.screenshot else data / "history.json")
+        self.widget = MainWindow(self.runtime.dispatch)
+        if args.screenshot:
+            self.widget.setAttribute(Qt.WA_DontShowOnScreen)
+        else:
+            set_taskbar_icon(self.widget)
         self.widget.installEventFilter(self)
         self.tray = None
         self.latest = {}
@@ -41,15 +54,15 @@ class Desktop(QObject):
         self.timer.start(40)
         if not args.screenshot and QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(app.windowIcon(), self)
-            self.tray.setToolTip("PodDesk")
+            self.tray.setToolTip("appledows")
             self.menu = QMenu()
-            self.menu.addAction("打开 PodDesk", self.restore)
+            self.menu.addAction("打开 appledows", self.restore)
             self.exit_action = self.menu.addAction("退出", self.quit)
             self.tray.setContextMenu(self.menu)
             self.tray.activated.connect(self.activate)
             self.tray.messageClicked.connect(self.restore)
             self.tray.show()
-        if args.demo or args.scenario:
+        if args.demo or args.scenario or args.screenshot:
             self.runtime.dispatch({"op": "demo", "enabled": True})
         elif not args.screenshot:
             self.runtime.dispatch({"op": "follow_ear"})
@@ -65,6 +78,8 @@ class Desktop(QObject):
             self.restore()
 
     def restore(self):
+        if self.latest.get("offers"):
+            self.widget.navigate("send")
         self.widget.showNormal()
         self.widget.raise_()
         self.widget.activateWindow()
@@ -85,17 +100,21 @@ class Desktop(QObject):
             self.baseline = True
         if self.tray and not self.widget.isActiveWindow() and not view["demo"]:
             if any(o["key"] not in prior for o in view["offers"]):
-                self.tray.showMessage("收到投送请求", "打开 PodDesk 查看并决定是否接收。")
+                self.tray.showMessage("收到投送请求", "打开 appledows 查看并决定是否接收。")
             elif not view["offers"] and view["pods"]["case_event"]:
                 case = view["pods"]["case_event"]
                 if case != self.case_announced:
                     self.case_announced = case
-                    self.tray.showMessage("附近耳机已开盒", "广播设备归属未核实。打开 PodDesk 查看电量信息。")
+                    self.tray.showMessage("附近耳机已开盒", "广播设备归属未核实。打开 appledows 查看电量信息。")
         elif not view["offers"] and view["pods"]["case_event"]:
             self.case_announced = view["pods"]["case_event"]
 
     def capture(self):
-        ok = bool(self.latest and self.widget.grab().save(str(self.args.screenshot)))
+        from frontend.preview import TASKBAR_LOGO
+        resources = [LOGO, TASKBAR_LOGO, LOGO.with_name("earbuds.svg"), LOGO.with_name("charging-case.svg")]
+        ok = bool(self.latest and self.latest["demo"] and self.widget.page == self.args.page
+                  and all(not QIcon(str(path)).pixmap(64, 64).isNull() for path in resources)
+                  and self.widget.grab().save(str(self.args.screenshot)))
         self.app.exit(0 if ok else 2)
 
     def eventFilter(self, obj, event):
@@ -103,7 +122,7 @@ class Desktop(QObject):
             if self.tray:
                 event.ignore()
                 self.widget.hide()
-                self.tray.showMessage("PodDesk 已收起", "已开启的功能继续运行。右键托盘图标可退出。")
+                self.tray.showMessage("appledows 已收起", "已开启的功能继续运行。右键托盘图标可退出。")
                 return True
         return super().eventFilter(obj, event)
 
@@ -125,6 +144,7 @@ def main():
         import poddesk.ear
         import poddesk.radio
         import poddesk.wlan
+        import poddesk.audio
         import winrt.runtime
         import winrt.windows.devices.bluetooth.advertisement
         import winrt.windows.devices.radios
@@ -134,18 +154,25 @@ def main():
             pass
         return 0
     if args.screenshot:
-        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        os.environ["QT_QPA_PLATFORM"] = "windows" if sys.platform == "win32" else "offscreen"
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("appledows.Desktop")
     app = QApplication([sys.argv[0]])
-    app.setApplicationName("PodDesk")
-    app.setWindowIcon(icon("logo", "#0b806f", 48))
-    app.setFont(QFont("Microsoft YaHei UI", 10))
+    app.setApplicationName("appledows")
+    app.setWindowIcon(icon())
+    app.setApplicationVersion(__version__)
     if not args.screenshot:
         root = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
         root.mkdir(parents=True, exist_ok=True)
         lock = QLockFile(str(root / "instance.lock"))
         lock.setStaleLockTime(0)
-        if not lock.tryLock(0):
-            QMessageBox.information(None, "PodDesk", "PodDesk 已经运行，请从系统托盘打开。")
+        previous = root.with_name("PodDesk") / "instance.lock"
+        legacy = QLockFile(str(previous)) if root.name == "appledows" and previous.parent.is_dir() else None
+        if legacy:
+            legacy.setStaleLockTime(0)
+        if not lock.tryLock(0) or (legacy and not legacy.tryLock(0)):
+            QMessageBox.information(None, "appledows", "appledows 已经运行，请从系统托盘打开。")
             return 0
     desktop = Desktop(app, args)
     try:

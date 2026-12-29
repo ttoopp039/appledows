@@ -16,15 +16,15 @@ use tokio::sync::{broadcast, Notify};
 fn desktop_command(action: &Value) -> bool {
     use service_protocol::commands::*;
     matches!(action.as_str(), Some(STATUS | CLIENT_OPEN | WAKE | TOUCH |
-        WIFI_SCAN | WIFI_CONNECT | WIFI_DISCONNECT))
+        WIFI_SCAN | WIFI_CONNECT | WIFI_DISCONNECT | WIFI_AUTO | WIFI_FORGET | "wifi-power"))
 }
 
 #[test]
 fn desktop_api_excludes_admin_and_diagnostics() {
-    for command in ["mode", "logs", "stop", "card-manual", "wifi-category", "wifi-forget", ""] {
+    for command in ["mode", "logs", "stop", "card-manual", "wifi-category", "wifi-reset", ""] {
         assert!(!desktop_command(&Value::from(command)));
     }
-    for command in ["status", "client-open", "wake", "touch", "wifi-scan", "wifi-connect", "wifi-disconnect"] {
+    for command in ["status", "client-open", "wake", "touch", "wifi-scan", "wifi-connect", "wifi-disconnect", "wifi-auto", "wifi-forget", "wifi-power"] {
         assert!(desktop_command(&Value::from(command)));
     }
 }

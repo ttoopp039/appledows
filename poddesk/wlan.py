@@ -2,6 +2,8 @@
 import ctypes as c
 from contextlib import contextmanager
 from xml.sax.saxutils import escape
+import re
+from dataclasses import replace
 
 from .wifi import Network, WifiError, check_password, match, valid_name
 
@@ -111,6 +113,56 @@ def temporary_profile(net, password):
             "</security></MSM></WLANProfile>")
 
 
+class Profile(c.Structure):
+    _fields_ = [("name", c.c_wchar * 256), ("flags", DWORD)]
+
+
+class Phy(c.Structure):
+    _fields_ = [("index", DWORD), ("software", DWORD), ("hardware", DWORD)]
+
+
+def radio_states(api, handle, guid):
+    size, data = DWORD(), c.c_void_p()
+    check(api.WlanQueryInterface(handle, guid, 4, None, c.byref(size), c.byref(data), None))
+    try:
+        if size.value < 4:
+            raise WifiError("无法读取无线开关")
+        count = DWORD.from_address(data.value).value
+        if not 1 <= count <= 64 or size.value < 4 + count * c.sizeof(Phy):
+            raise WifiError("无线开关状态无效")
+        return (Phy * count).from_buffer_copy(c.string_at(data.value + 4, count * c.sizeof(Phy)))
+    finally:
+        api.WlanFreeMemory(data)
+
+
+MODE = re.compile(r"(<(?:[\w.-]+:)?connectionMode>)(auto|manual)(</(?:[\w.-]+:)?connectionMode>)")
+
+
+def profile_xml(api, handle, guid, name):
+    # No WLAN_PROFILE_GET_PLAINTEXT_KEY. The protected XML stays in this worker.
+    data, flags = c.c_void_p(), DWORD()
+    check(api.WlanGetProfile(handle, guid, c.c_wchar_p(name), None, c.byref(data),
+                             c.byref(flags), c.byref(DWORD())))
+    try:
+        return c.wstring_at(data)
+    finally:
+        api.WlanFreeMemory(data)
+
+
+def read_profiles(api, handle, guid):
+    profiles = {}
+    for p in entries(api, api.WlanGetProfileList, Profile, handle, guid, None):
+        if not p.name or p.flags & 1:
+            continue
+        try:
+            mode = MODE.search(profile_xml(api, handle, guid, p.name))
+        except WifiError:
+            continue
+        if mode:
+            profiles[p.name] = (mode[2] == "auto", p.flags & 2)
+    return profiles
+
+
 class Windows:
     label = "Windows WLAN"
 
@@ -122,16 +174,76 @@ class Windows:
                 raise WifiError("没有可用的 Wi-Fi 网卡，请检查无线开关或并发模式")
             chosen = min(available, key=lambda a: a.state)
             self.guid = GUID.from_buffer_copy(chosen.guid)
+            self.profiles = {}
+            self.power = None
+            self.manage = True
 
     def _list(self, api, handle):
         items = entries(api, api.WlanGetAvailableNetworkList, Available, handle,
                         c.byref(self.guid), 0, None)
-        return networks(items)
+        current, rows = networks(items)
+        self._profiles(api, handle)
+        return current, [replace(n, auto=self.profiles.get(n.profile)) for n in rows]
+
+    def _profiles(self, api, handle):
+        self.flags = read_profiles(api, handle, c.byref(self.guid))
+        self.profiles = {name: auto for name, (auto, _) in self.flags.items()}
+
+    def _power(self, api, handle, enabled, stop):
+        guid = c.byref(self.guid)
+        states = radio_states(api, handle, guid)
+        if enabled is not None:
+            for phy in states:
+                if stop.is_set():
+                    raise WifiError("已取消")
+                value = Phy(phy.index, 1 if enabled else 2, 0)
+                check(api.WlanSetInterface(handle, guid, 4, c.sizeof(value), c.byref(value), None))
+            for _ in range(12):
+                if stop.wait(.25):
+                    raise WifiError("已取消")
+                states = radio_states(api, handle, guid)
+                if all(p.software == (1 if enabled else 2) for p in states):
+                    break
+        self.power = any(p.software == 1 and p.hardware == 1 for p in states)
+        if enabled is not None and enabled != self.power:
+            raise WifiError("无线开关未生效，请检查硬件开关和飞行模式")
+
+    def _manage(self, api, handle, action, target, value):
+        guid = c.byref(self.guid)
+        old = self.flags.get(target)
+        self._profiles(api, handle)
+        if not old or old != self.flags.get(target):
+            raise WifiError("配置已变化，请刷新后重试")
+        if action == "forget":
+            check(api.WlanDeleteProfile(handle, guid, c.c_wchar_p(target), None))
+        else:
+            xml = profile_xml(api, handle, guid, target)
+            mode = "auto" if value else "manual"
+            updated, count = MODE.subn(lambda m: m[1] + mode + m[3], xml)
+            if count != 1:
+                raise WifiError("配置不支持自动加入")
+            check(api.WlanSetProfile(handle, guid, old[1], c.c_wchar_p(updated),
+                                     None, True, None, c.byref(DWORD())))
+        self._profiles(api, handle)
+        if (action == "forget" and target in self.profiles
+                or action == "auto" and self.profiles.get(target) != value):
+            raise WifiError("Windows 未确认网络配置更改")
 
     def run(self, action, target, password, previous, stop):
         with client() as (api, handle):
             guid = c.byref(self.guid)
-            if action == "scan":
+            if stop.is_set():
+                raise WifiError("已取消")
+            if action in ("status", "power", "scan", "auto", "forget"):
+                self._power(api, handle, password if action == "power" else None, stop)
+                if action in ("auto", "forget"):
+                    self._manage(api, handle, action, target, password)
+                if not self.power:
+                    self._profiles(api, handle)
+                    return None, []
+                if action not in ("scan", "power"):
+                    return self._list(api, handle)
+            if action in ("scan", "power"):
                 if stop.is_set():
                     raise WifiError("已取消")
                 check(api.WlanScan(handle, guid, None, None, None))
@@ -158,5 +270,9 @@ class Windows:
                     raise WifiError("已取消")
                 current, rows = self._list(api, handle)
                 if action == "connect" and current == target.name or action == "disconnect" and not current:
+                    if action == "connect" and not net.saved and hasattr(api, "WlanSaveTemporaryProfile"):
+                        # Save only the successfully connected temporary profile for this user.
+                        if not api.WlanSaveTemporaryProfile(handle, guid, c.c_wchar_p(net.name), None, 2, False, None):
+                            return self._list(api, handle)
                     return current, rows
             raise WifiError("Windows 未确认网络切换，请核对密码后刷新")

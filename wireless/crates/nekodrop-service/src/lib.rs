@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-//! PodDesk standalone wireless service, derived from NekoDrop.
+//! appledows standalone wireless service, derived from NekoDrop.
 
 #![allow(dead_code)]
 mod awdl_ipv6;
@@ -314,7 +314,7 @@ async fn run_service_loop(
         None,
     );
     tracing::info!(
-        "PodDesk Wireless starting: {} built-in profiles, {} radio plugin(s), {} broken",
+        "appledows Wireless starting: {} built-in profiles, {} radio plugin(s), {} broken",
         card_catalog::builtin_profiles().len(),
         plugins.plugins.len(),
         plugins.broken.len()
@@ -523,7 +523,7 @@ fn run_selftest() -> Result<String, String> {
     }
     supervisor::selftest();
     Ok(format!(
-        "PodDesk Wireless selftest passed ({} profiles, radio backends, WLAN backup, DPAPI, IPv4, wake, TAP, DNS, ICMP, mock supervisor lifecycle and NPP-Radio v1 checks ok)",
+        "appledows Wireless selftest passed ({} profiles, radio backends, WLAN backup, DPAPI, IPv4, wake, TAP, DNS, ICMP, mock supervisor lifecycle and NPP-Radio v1 checks ok)",
         profiles.len()
     ))
 }

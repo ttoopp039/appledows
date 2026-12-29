@@ -39,6 +39,9 @@ impl SupervisorInner {
         selected.into_iter().map(|v| v.1).collect()
     }
     pub(super) fn scan(&mut self, ssid: &str, background: bool, now: Instant) {
+        if self.rt.station_disabled {
+            return;
+        }
         if self.state != RadioState::On || self.mode_changing {
             self.rt.pending_scan = Some(ssid.into());
             return;
@@ -64,6 +67,9 @@ impl SupervisorInner {
         automatic: Option<WifiAp>,
         now: Instant,
     ) -> &'static str {
+        if self.rt.station_disabled {
+            return "station disabled";
+        }
         if self.effective_mode() != NetMode::Concurrent {
             return "needs concurrent mode";
         }

@@ -47,7 +47,7 @@ class Replay:
                                    dict(key="new", name="蓝牙头戴耳机", kind="found", audio=True)])
             self.publish()
         else:
-            self.emit(dict(event="peer", key="peer", name=self.label))
+            self.emit(dict(event="peer", key="peer", name=self.label, kind="tablet" if self.module == "airdrop" else "desktop"))
 
     def scenario(self, name):
         if name == "offline":

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 470 350">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#c6cbd5"/><stop offset=".04" stop-color="#edf0f6"/>
+      <stop offset=".16" stop-color="#f9fafc"/><stop offset=".34" stop-color="#e1e5ec"/>
+      <stop offset=".48" stop-color="#f3f5f9"/><stop offset=".73" stop-color="#e9ecf1"/>
+      <stop offset=".9" stop-color="#d9dce3"/><stop offset=".98" stop-color="#b5b9c3"/>
+      <stop offset="1" stop-color="#959aa4"/>
+    </linearGradient>
+    <linearGradient id="sides">
+      <stop stop-color="#a9b0c0"/><stop offset=".025" stop-color="#d6dbe5" stop-opacity=".8"/>
+      <stop offset=".08" stop-color="#fff" stop-opacity=".64"/><stop offset=".17" stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".83" stop-color="#fff" stop-opacity="0"/><stop offset=".92" stop-color="#fff" stop-opacity=".62"/>
+      <stop offset=".98" stop-color="#d4d9e2" stop-opacity=".83"/><stop offset="1" stop-color="#acb2bf"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#b9bfc9"/><stop offset=".53" stop-color="#d6d9e1"/><stop offset=".58" stop-color="#e5e8ee"/>
+      <stop offset="1" stop-color="#f6f7fa"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#344568" stop-opacity=".28"/><stop offset="1" stop-color="#344568" stop-opacity="0"/>
+    </radialGradient>
+    <path id="shell" d="M235 13C325 13 357 12 384 22 430 39 447 72 448 114L448 207Q448 307 347 312 235 316 123 312 22 307 22 207L22 114C23 72 40 39 86 22 113 12 145 13 235 13Z"/>
+  </defs>
+  <ellipse cx="235" cy="316" rx="219" ry="21" fill="url(#shadow)"/>
+  <use xlink:href="#shell" fill="url(#body)" stroke="#afb6c4" stroke-width="2"/>
+  <use xlink:href="#shell" fill="url(#sides)"/>
+  <path d="M47 92Q51 52 94 36C67 54 63 65 61 92L59 216Q58 254 85 279Q47 256 47 216Z" fill="#fff" opacity=".48"/>
+  <path d="M423 92Q419 52 376 36C403 54 407 65 409 92L411 216Q412 254 385 279Q423 256 423 216Z" fill="#fff" opacity=".46"/>
+  <path d="M22 111H448" stroke="#959da9" stroke-width="1.6"/>
+  <path d="M22 111H31M439 111H448" stroke="#575c68" stroke-width="2.2"/>
+  <rect x="142" y="101" width="186" height="19" rx="9.5" fill="url(#lip)"/>
+  <path d="M142 111H328" stroke="#b3b8c0"/>
+  <circle cx="235" cy="163" r="5" fill="#b6dbcc"/>
+  <circle cx="235" cy="163" r="3.6" fill="#37c987"/>
+</svg>

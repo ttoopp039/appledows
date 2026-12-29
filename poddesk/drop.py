@@ -77,6 +77,21 @@ class _Target:
     key: str
     handle: str
     name: str
+    kind: str
+
+
+def device_kind(frame):
+    for field in ("deviceType", "kind", "model", "deviceModel", "type", "name"):
+        value = str(frame.get(field, "")).lower()
+        for kind, words in (
+            ("tablet", ("ipad", "tablet")),
+            ("phone", ("iphone", "phone", "mobile")),
+            ("laptop", ("macbook", "laptop", "notebook")),
+            ("desktop", ("desktop", "imac", "mac mini", "mac pro", "computer", " pc")),
+        ):
+            if any(word in value for word in words):
+                return kind
+    return "unknown"
 
 
 class Drop:
@@ -123,7 +138,7 @@ class Drop:
         return local / "PodDesk" / "engines" / self.protocol
 
     def _args(self, profile: Path):
-        args = [str(ENGINE), self.protocol, "--name", "PodDesk"]
+        args = [str(ENGINE), self.protocol, "--name", "appledows"]
         if self.protocol == "airdrop":
             return args + ["--outdir", str(self.folder), "--keys", str(profile / "identity")]
         return args + ["--folder", str(self.folder), "--data", str(profile / "identity")]
@@ -241,7 +256,7 @@ class Drop:
             handle = frame.get("targetId")
             if not isinstance(handle, str) or not handle.startswith("airdrop:") or len(handle) <= 8:
                 self._remove(raw)
-                self._detail("引擎缺少可锁定的收件人标识，请更新 PodDesk")
+                self._detail("引擎缺少可锁定的收件人标识，请更新 appledows")
                 return
         else:
             if not raw.startswith("ls:") or frame.get("pinnedTls") is False:
@@ -251,16 +266,32 @@ class Drop:
             # Old workers accept ls: only. Never retry a failed pinned selector as ls:.
             handle = "pinned:" + raw if frame.get("pinnedTls") is True else raw
         name = _text(frame.get("name"), "未命名设备")
+        kind = device_kind(frame)
         old = self._targets.get(raw)
-        if old and (old.handle, old.name) == (handle, name):
+        if old and (old.handle, old.name, old.kind) == (handle, name, kind):
             return
         self._remove(raw)
-        peer = _Target(uuid4().hex, handle, name)
+        peer = _Target(uuid4().hex, handle, name, kind)
         self._targets[raw] = peer
-        self._emit({"event": "peer", "key": peer.key, "name": name})
+        self._emit({"event": "peer", "key": peer.key, "name": name, "kind": kind})
 
     def _job(self, key, frame, phase, reason=""):
         event = dict(event="job", key=key, phase=phase, reason=reason, can_cancel=phase not in _TERMINAL)
+        if phase == "stored":
+            # Only use final engine names, never the names from an offer.
+            names = frame.get("names", frame.get("paths"))
+            paths = []
+            if isinstance(names, list):
+                for name in names[:500]:
+                    if not isinstance(name, str) or not name:
+                        continue
+                    path = self.folder / name
+                    try:
+                        if path.parent == self.folder:
+                            paths.append(str(Item.read(str(path)).path))
+                    except (ValueError, OSError):
+                        continue
+            event["paths"] = paths
         for field in ("done", "total"):
             if type(frame.get(field)) is int and 0 <= frame[field] <= 2**63 - 1:
                 event[field] = frame[field]

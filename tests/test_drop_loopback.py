@@ -4,6 +4,7 @@ Each AirDrop worker gets private, temporary credentials and folders. Both use
 the engine's --loopback mode (only ::1 accepted, no BLE or mDNS discovery).
 No real device, Apple account, UI registration or service call is involved.
 """
+from pathlib import Path
 import os
 import queue
 import socket
@@ -151,6 +152,7 @@ def test_airdrop_explicit_accept_decline_cancel_and_delivery(tmp_path):
         pump_until(lambda: not sender.active() and not receiver.active())
         assert sender.view()["jobs"][0]["phase"] == "sent"
         assert receiver.view()["jobs"][0]["phase"] == "stored"
+        assert {p.name for p in map(Path, receiver.view()["jobs"][0]["paths"])} == {document.name, blob.name}
         assert "airdrop" not in receiver.players
         assert not sender.leases
         for item in (document, blob):

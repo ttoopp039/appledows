@@ -274,7 +274,7 @@ class Pipe:
     def __init__(self, address):
         endpoint = service_pid()
         if not endpoint:
-            raise ValueError("PodDesk 蓝牙服务未运行，当前仅支持查看")
+            raise ValueError("appledows 蓝牙服务未运行，当前仅支持查看")
         # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
         pid, pipe = endpoint
         self.handle = win.CreateFile(r"\\.\pipe" + "\\" + pipe, win.GENERIC_READ | win.GENERIC_WRITE,

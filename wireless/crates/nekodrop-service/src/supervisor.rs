@@ -206,6 +206,7 @@ struct SupervisorRuntime {
     // Current Windows association only; never placed in KnownNetworks or sent to the UI.
     enterprise: Option<WlanNetwork>,
     manual: bool,
+    station_disabled: bool,
     user_off: bool,
     station: bool,
     confirmed: bool,
@@ -282,6 +283,7 @@ impl SupervisorRuntime {
             net: None,
             enterprise: None,
             manual: false,
+            station_disabled: false,
             user_off: false,
             station: false,
             confirmed: false,
@@ -656,6 +658,7 @@ impl SupervisorInner {
             "hardwareId":self.active_profile.as_ref().map(|p|p.hardware_id()),
             "manualCard": self.config.manual_card,
             "manualModel": self.config.manual_model,
+            "stationEnabled": !self.rt.station_disabled,
             "wifi": self.wifi,
             "wifiCategory": self.category_view(),
             "stationTapId": self.config.station_tap_id.filter(|_|self.rt.station),
@@ -1195,6 +1198,21 @@ impl Supervisor {
                 };
                 replies.push(json!({"event":"card-manual","error":error}))
             }
+            // Station only. Never switch AWDL mode or hand the shared card back.
+            "wifi-power" if s.effective_mode() == NetMode::Concurrent && !s.mode_changing => {
+                if let Some(enabled) = on {
+                    if s.rt.station_disabled == enabled {
+                        s.rt.station_disabled = !enabled;
+                        if enabled {
+                            s.rt.user_off = false;
+                            s.scan("", false, now);
+                        } else {
+                            s.disconnect();
+                            s.scanning = false;
+                        }
+                    }
+                }
+            }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {
                 let request = json!({
@@ -1211,13 +1229,13 @@ impl Supervisor {
                 let ok = s.choose_category(cmd);
                 replies.push(json!({"event":"wifi-category","ok":ok}));
             }
-            "wifi-auto" => {
+            "wifi-auto" if on.is_some() && !ssid.is_empty() => {
                 if on.unwrap_or(true) {
                     s.rt.hidden.remove(ssid);
                 }
                 s.rt.known.set_auto_connect(ssid, on.unwrap_or(true))
             }
-            "wifi-forget" => {
+            "wifi-forget" if !ssid.is_empty() => {
                 s.rt.known.forget(ssid);
                 if s.rt.enterprise.as_ref().is_some_and(|n| n.ssid == ssid) {
                     s.rt.enterprise = None;

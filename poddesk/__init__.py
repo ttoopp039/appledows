@@ -1,2 +1,2 @@
-"""PodDesk: native local file transfers and headphone controls."""
-__version__ = "0.5.3"
+"""appledows: native local file transfers and headphone controls."""
+__version__ = "0.6.0"
