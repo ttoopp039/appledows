@@ -192,18 +192,7 @@ class Networks(WiFi):
             self.submit("wifi", action=action, key=profile["key"], enabled=enabled)
 
         toggle.clicked.connect(lambda on: change("auto", on))
-        def ask_forget():
-            prompt, body = self.sheet("忽略此网络？")
-            note(body, f"将删除“{profile['name']}”的已保存配置，当前连接可能会断开。")
-            actions = layout(spacing=10)
-            actions.addWidget(button("取消", "link", prompt.reject, 36))
-            actions.addStretch()
-            actions.addWidget(button("忽略此网络", "action", prompt.accept, 36))
-            body.addLayout(actions)
-            prompt.accepted.connect(lambda: change("forget"))
-            prompt.open()
-
-        forget = button("忘记", "link", ask_forget)
+        forget = button("忘记", "link", lambda: change("forget"))
         forget.setEnabled(self.state["manage"])
         forget.setToolTip("删除已保存网络，可能会断开连接")
         line.addWidget(forget)

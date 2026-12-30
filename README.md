@@ -4,7 +4,7 @@ Windows 桌面上的 AirPods 控制、文件投送和 Wi-Fi 管理。桌面端�
 
 **appledows 界面预览**　安装下方依赖后，双击 [frontend/预览.cmd](frontend/预览.cmd) 体验 AirDrop 文件投送与记录、AirPods 聆听模式与音量、Wi-Fi 网络选择与详情。预览独立运行，使用本地示例数据，不连接设备、发送文件或更改系统设置。
 
-**[v0.6.1 源码发布](https://github.com/ttoopp039/appledows/releases/tag/v0.6.1)**　并发模式下 Wi-Fi 增量扫描需要 0.6.1 无线服务。正式启动时若并发 Wi-Fi 已开启、空闲且没有缓存，会提前扫描一次。网络按信号排序，显示速度取决于无线后端逐条或整批返回的时间。
+**[v0.6.2 源码发布](https://github.com/ttoopp039/appledows/releases/tag/v0.6.2)**　并发模式下 Wi-Fi 增量扫描需要 0.6.1 无线服务。正式启动时若并发 Wi-Fi 已开启、空闲且没有缓存，会提前扫描一次。网络按信号排序，显示速度取决于无线后端逐条或整批返回的时间。
 
 原 PodDesk 已更名为 appledows。默认启动新版正式界面。截图来自正式程序的匿名离线演示。详见 [更新记录](CHANGELOG.md)。
 

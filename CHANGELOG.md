@@ -1,5 +1,9 @@
 # appledows 更新记录
 
+## [0.6.2](https://github.com/ttoopp039/appledows/releases/tag/v0.6.2)
+
+- 回退已保存网络列表的确认框。点击「忘记」直接删除配置，详情页仍需确认。无线服务沿用 0.6.1。
+
 ## [0.6.1](https://github.com/ttoopp039/appledows/releases/tag/v0.6.1)
 
 - AirDrop 增加准备提示和拖入文件预览，支持 Ctrl+O 选取文件。修复接收失败后可能一直显示准备中的问题。

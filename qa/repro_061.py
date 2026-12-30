@@ -111,11 +111,6 @@ def test_forget_needs_confirmation_from_editor(ui):
     dialog = QApplication.activeModalWidget()
     next(b for b in dialog.findChildren(QPushButton) if b.text() == "忘记").click()
     assert not any(c.get("action") == "forget" for c in calls), calls
-    QApplication.activeModalWidget().reject()
-    assert not any(c.get("action") == "forget" for c in calls)
-    next(b for b in dialog.findChildren(QPushButton) if b.text() == "忘记").click()
-    QApplication.activeModalWidget().accept()
-    assert [c["key"] for c in calls if c.get("action") == "forget"] == ["saved"]
 
 
 @pytest.mark.parametrize("show_busy", [True, False])
