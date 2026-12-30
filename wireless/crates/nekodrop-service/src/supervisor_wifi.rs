@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-only
 use super::*;
 impl SupervisorInner {
+    // Prefer current observations for an SSID. Keep other cached SSIDs until
+    // scan-done replaces the previous scan. The join path uses the same view.
+    fn visible_aps(&self) -> impl Iterator<Item = &WifiAp> {
+        let live = if self.scanning { self.rt.rows.as_slice() } else { &[] };
+        let updated: HashSet<_> = live.iter().map(|ap| ap.ssid.as_str()).collect();
+        live.iter().chain(self.rt.scan.iter().filter(move |ap| !updated.contains(ap.ssid.as_str())))
+    }
+
     pub(super) fn networks(&self) -> Vec<Value> {
-        let mut names = HashSet::new();
+        if self.rt.station_disabled {
+            return Vec::new();
+        }
+        let mut groups = HashMap::new();
+        for ap in self.visible_aps() {
+            groups.entry(ap.ssid.as_str()).or_insert_with(Vec::new).push(ap.clone());
+        }
         let mut selected = vec![];
-        for row in &self.rt.scan {
-            if !names.insert(&row.ssid) {
-                continue;
-            }
-            let aps: Vec<_> = self
-                .rt
-                .scan
-                .iter()
-                .filter(|a| a.ssid == row.ssid)
-                .cloned()
-                .collect();
+        for aps in groups.into_values() {
+            let row = &aps[0];
             let profile = self.rt.known.selection_profile(&row.ssid);
             let enterprise = self.rt.enterprise.as_ref().is_some_and(|n| n.ssid == row.ssid);
             let ap = aps
@@ -35,7 +40,8 @@ impl SupervisorInner {
                 .filter(|_| profile.as_ref().is_some_and(|p| selection::can_use(ap, p)));
             selected.push((ap.dbm,json!({"ssid":ap.ssid,"bssid":ap.bssid,"channel":ap.channel,"dbm":ap.dbm,"security":ap.security,"saved":known.is_some_and(|e|e.has_key()),"auto":known.is_some_and(|e|e.auto_connect),"connected":self.ssid==ap.ssid&&self.wifi=="connected"})))
         }
-        selected.sort_by_key(|a| std::cmp::Reverse(a.0));
+        selected.sort_by(|a, b| b.0.cmp(&a.0)
+            .then_with(|| a.1["ssid"].as_str().cmp(&b.1["ssid"].as_str())));
         selected.into_iter().map(|v| v.1).collect()
     }
     pub(super) fn scan(&mut self, ssid: &str, background: bool, now: Instant) {
@@ -103,10 +109,7 @@ impl SupervisorInner {
         if enterprise && (inherited.is_none() || pw.is_some() || pinned == Some(true)) {
             return "unsupported-network:enterprise";
         }
-        let aps: Vec<_> = self
-            .rt
-            .scan
-            .iter()
+        let aps: Vec<_> = self.visible_aps()
             .filter(|ap| {
                 ap.ssid == ssid
                     && (cert == (ap.security == "wapi-cert"))
@@ -125,7 +128,7 @@ impl SupervisorInner {
             }
         });
         if target.is_none() && (!aps.is_empty()
-            || ((cert || enterprise || pinned.is_some()) && self.rt.scan.iter().any(|a| a.ssid == ssid))) {
+            || ((cert || enterprise || pinned.is_some()) && self.visible_aps().any(|a| a.ssid == ssid))) {
             return "no compatible access point for this network";
         }
         if target.is_none()
@@ -286,6 +289,8 @@ impl SupervisorInner {
         self.relaunch();
     }
     pub(super) fn disconnect(&mut self) {
+        // Relaunch fences queued scans and late results from the next power cycle.
+        let needs_restart = self.scanning || self.rt.station || self.rt.net.is_some() || !self.ssid.is_empty();
         self.rt.user_off = true;
         self.rt.manual = false;
         self.rt.auto_wifi_failures = 0;
@@ -295,7 +300,9 @@ impl SupervisorInner {
         self.ssid.clear();
         self.wifi.clear();
         self.rt.joined = None;
-        self.relaunch()
+        if needs_restart || !self.rt.station_disabled {
+            self.relaunch()
+        }
     }
     pub(super) fn after_scan(&mut self, now: Instant, wired: bool) {
         self.scanning = false;
@@ -307,7 +314,7 @@ impl SupervisorInner {
             .retain(|_, t| selection::is_cooling_down(Some(*t), now));
         if let Some(pc) = self.rt.pending_join.take() {
             let ssid = pc["ssid"].as_str().unwrap_or("");
-            if !self.rt.scan.iter().any(|a| a.ssid == ssid) {
+            if !self.visible_aps().any(|a| a.ssid == ssid) {
                 if self.rt.scan_count < 2 {
                     self.rt.scan_count += 1;
                     self.scan(ssid, false, now);

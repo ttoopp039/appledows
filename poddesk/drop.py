@@ -181,7 +181,7 @@ class Drop:
                     if not self._status:
                         self._detail("正在发现设备 · 仅在可信局域网使用")
                 elif not self._status:
-                    self._detail("正在检查 AirDrop 引擎和 awdl0 接口")
+                    self._detail("正在检查 AirDrop 引擎和 awdl0 接口", preparing=True)
                 self._write({"do": "look", "on": True})
         except Exception:
             self.close()
@@ -241,10 +241,10 @@ class Drop:
                         return  # Only the engine knows whether the commit already won.
             raise ValueError("该传输已结束")
 
-    def _detail(self, message: str):
+    def _detail(self, message: str, *, preparing=False):
         if self._status != message:
             self._status = message
-            self._emit({"event": "status", "detail": message})
+            self._emit({"event": "status", "detail": message, "preparing": preparing})
 
     def _remove(self, raw: str):
         peer = self._targets.pop(raw, None)
@@ -306,10 +306,10 @@ class Drop:
                     raise ValueError("收件确认未开启")
                 self._emit(dict(event="awdl", state="ready"))
             elif event == "link" and type(frame.get("up")) is bool:
+                # Link updates can replace the controller's last receiving status.
+                self._status = ""
                 self._emit(dict(event="awdl", state="up" if frame["up"] else "down"))
-                if frame["up"]:
-                    self._detail("AWDL 已连接，正在准备接收")
-                else:
+                if not frame["up"]:
                     for old in list(self._targets):
                         self._remove(old)
             elif event == "receiving":

@@ -2980,3 +2980,29 @@ fn station_power() {
     send(json!({"do":"wifi-power","on":true}));
     assert_eq!(s.snapshot()["stationEnabled"], true);
 }
+
+#[test]
+fn scan_shows_discoveries_before_completion() {
+    let (s, h, t) = setup(ServiceConfig { mode: NetMode::Concurrent, ..Default::default() }, ChipKind::Iwx);
+    boot(&s, &h, t);
+    s.dispatch(1, &json!({"do":"wifi-scan"}), t);
+    s.tick(t);
+    h.line("event: bss 02:00:00:00:00:01 6 -74 wpa2-psk 57657374");
+    s.tick(t);
+    assert_eq!(s.snapshot()["scanning"], true);
+    assert_eq!(s.snapshot()["networks"][0]["ssid"], "West");
+    h.line("event: bss 02:00:00:00:00:02 6 -42 wpa2-psk 45617374");
+    s.tick(t);
+    assert_eq!(s.snapshot()["networks"][0]["ssid"], "East");
+    h.line("event: scan-done");
+    s.tick(t);
+    assert_eq!(s.snapshot()["networks"].as_array().unwrap().len(), 2);
+    s.dispatch(1, &json!({"do":"wifi-scan"}), t);
+    s.tick(t);
+    h.line("event: bss 02:00:00:00:00:03 6 -52 wpa2-psk 57657374");
+    s.tick(t);
+    assert_eq!(s.snapshot()["networks"][1]["dbm"], -52);
+    h.line("event: scan-done");
+    s.tick(t);
+    assert_eq!(s.snapshot()["networks"].as_array().unwrap().len(), 1);
+}

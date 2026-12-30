@@ -66,12 +66,14 @@ class Desk:
         self.media_error = ""
         self.radio = None
         self.awdl = "off"
+        self.awdl_preparing = False
         self.awdl_due = 0
         self.airdrop_mode = "off"
         self.airdrop_until = None
         self.airdrop_seconds = None
         self.wifi = wifi.empty()
         self.wifi_session = None
+        self.wifi_warmup = None
         self.audio = audio.empty()
         self.history = None
         self.audio_session = None
@@ -90,6 +92,7 @@ class Desk:
 
         draining = self.airdrop_mode == "off" and "airdrop" in self.players
         radios = {m: dict(enabled=m in self.players, detail=self.status[m]) for m in MODULES}
+        radios["airdrop"]["preparing"] = self.awdl_preparing
         if draining:
             radios["airdrop"] = dict(enabled=False, detail="已停止新投送，正在完成当前传输")
         return copy.deepcopy(dict(
@@ -142,6 +145,7 @@ class Desk:
             return
         if self.wifi["busy"] not in ("", "scan", "status"):
             raise ValueError("Wi-Fi 正在切换，请稍后开启 AirDrop")
+        self._cancel_warmup()
         self._start("airdrop", allow_wake=allow_wake)
         self.airdrop_mode = mode
         self.airdrop_seconds = DURATIONS.get(mode)
@@ -178,6 +182,7 @@ class Desk:
 
     def _wireless(self, state, detail, timeout=0):
         self.awdl = state
+        self.awdl_preparing = state in ("starting", "passive", "probing", "waiting", "linked")
         self.awdl_due = self.now() + timeout
         self.status["airdrop"] = detail
         self.revision += 1
@@ -190,7 +195,7 @@ class Desk:
                 self._wireless("probing", "正在检测 AWDL 无线接口…", 1.5)
             elif self.awdl in ("passive", "expired", "starting"):
                 self._wireless("retry", "等待可用的 AWDL 无线接口")
-        elif state == "up":
+        elif state == "up" and self.awdl != "linked":
             self._wireless("linked", "AWDL 已连接，正在准备接收")
         elif state == "down" and self.awdl == "linked":
             self.radio = None
@@ -254,6 +259,7 @@ class Desk:
             self.airdrop_until = self.airdrop_seconds = None
             self.radio = None
             self.awdl = "off"
+            self.awdl_preparing = False
             self.awdl_due = 0
         if m == "ear":
             self._stop_media()
@@ -292,22 +298,41 @@ class Desk:
             self.media = Media(p["epoch"], failed)
             self.media.update(p)
 
+    def _cancel_warmup(self):
+        if self.wifi_warmup:
+            self.wifi_warmup.set()
+            self.wifi_warmup = None
+
     def _wifi(self, cmd):
         action = cmd["action"]
+        if action == "warmup":
+            if (not self.demo and not self.wifi_session and not self.wifi_warmup
+                    and not self.active() and not self.offers and self.awdl == "off"):
+                self.wifi_warmup = wifi.warm_cache()
+            return
+        self._cancel_warmup()
         if action not in ("scan", "status", "connect", "disconnect", "power", "auto", "forget"):
             raise ValueError("不支持的 Wi-Fi 操作")
         if action in ("power", "auto") and type(cmd.get("enabled")) is not bool:
             raise ValueError("请选择开关状态")
         if action not in ("scan", "status") and self.awdl in ("starting", "probing", "waiting"):
             raise ValueError("请等待无线接口就绪")
-        if self.wifi["busy"]:
+        busy = self.wifi["busy"]
+        if busy and (busy not in ("scan", "status") or action == "status" or busy == action):
+            if action in ("scan", "status"):
+                return
             raise ValueError("请等待当前 Wi-Fi 操作完成")
         if not self.demo and (self.active() or self.offers):
             raise ValueError("请在投送和来件请求处理完毕后操作 Wi-Fi")
-        if not self.wifi_session:
+        if not self.wifi_session or busy:
+            previous = self.wifi_session
+            if previous:
+                previous.close()
             gen = self.generations["wifi"] = token()
             self.wifi_session = wifi.Session(self.demo, lambda result: self.post(
                 "wifi", gen, dict(event="wifi", result=result)))
+            if previous:
+                self.wifi_session.take_over(previous)
         self.wifi = dict(self.wifi, busy=action, issue="")
         try:
             value = cmd.get("password", "") if action == "connect" else cmd.get("enabled")
@@ -328,6 +353,7 @@ class Desk:
             self.audio_session.close()
             self.audio_session = None
         self.audio = audio.empty()
+        self._cancel_warmup()
         self.generations.pop("wifi", None)
         if self.wifi_session:
             self.wifi_session.close()
@@ -621,6 +647,8 @@ class Desk:
             self._link(e.get("state"))
         elif kind == "status":
             self.status[m] = e["detail"]
+            if m == "airdrop":
+                self.awdl_preparing = e.get("preparing", False)
         elif kind == "stopped":
             self._stop(m, e["detail"])
             self.tell(e["detail"])

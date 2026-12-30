@@ -1,5 +1,6 @@
 """Production shell. Only Runtime owns the hardware adapters and transfer state."""
 from PySide6.QtCore import QTimer, Qt
+from time import monotonic
 from PySide6.QtWidgets import QApplication
 
 from poddesk import __version__
@@ -68,6 +69,8 @@ class MainWindow(Preview):
         self.dispatch = dispatch
         self.state = {}
         self.pair = None
+        self.last_wifi_scan = float("-inf")
+        self.scan_pending = False
         super().__init__(pages=self.pages)
         self.setWindowTitle("appledows")
         self.settings = Settings(32, self.submit)
@@ -91,12 +94,19 @@ class MainWindow(Preview):
         return [cls(gutter, self.submit) for cls in (Transfers, History, Headphones, Networks)]
 
     def submit(self, op, **kwargs):
+        if op == "wifi":
+            self.scan_pending = kwargs.get("action") == "scan"
         self.dispatch(dict(op=op, **kwargs))
 
     def changed(self, page):
         self.settings.setVisible(page == "settings")
         if page == "wifi":
-            self.wifi.scan()
+            state = self.state.get("wifi", {})
+            if not state.get("busy"):
+                if state.get("source") and monotonic() - self.last_wifi_scan < 8:
+                    self.submit("wifi", action="status")
+                else:
+                    self.wifi.scan()
         elif page == "pods":
             self.submit("audio", action="read")
         elif page == "history" and self.state:
@@ -136,7 +146,14 @@ class MainWindow(Preview):
         if self.page == "history" or old.get("demo") != view["demo"]:
             self.history.sync(view)
         self.pods.sync(view)
-        self.wifi.sync(view["wifi"])
+        current_wifi = view["wifi"]
+        previous_wifi = old.get("wifi", {})
+        if current_wifi != previous_wifi and not current_wifi["busy"]:
+            if (self.scan_pending or previous_wifi.get("busy") == "scan") and not current_wifi["issue"]:
+                self.last_wifi_scan = monotonic()
+            self.scan_pending = False
+        if current_wifi != old.get("wifi"):
+            self.wifi.sync(current_wifi)
         self.settings.sync(view)
         pods = view["pods"]
         pair = next((d["key"] for d in pods["devices"] if d.get("kind") == "paired"

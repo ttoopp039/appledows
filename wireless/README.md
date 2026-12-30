@@ -1,4 +1,4 @@
-# appledows Wireless 0.6.0
+# appledows Wireless 0.6.1
 
 独立的 Windows x64 无线服务。基于 [NekoDrop 的 Rust 服务和协议库](https://github.com/zheznanohana/nekodrop/tree/7241036f0b6722e22d64293ec78034ed057125b3/rust)，遵循 GPL-2.0-only。appledows 于 2026-12-29 修改并拆分工作区，保留原始 crate 名、协议测试样例、版权标记和 LICENSE。
 
@@ -12,7 +12,7 @@
 * PodDeskWireless 使用 LocalSystem 自动启动，程序位于 Program Files\PodDeskWireless。它管理物理卡、TAP 和 awdl0。TAP 名为 poddesk，识别时优先使用这个名称，并兼容旧名。独立管道 \\.\pipe\PodDeskWireless 只接受状态、打开客户端、唤醒、保活、扫描、连接、断开、并发上网开关、自动加入及忘记网络，单帧上限 16 KiB。桌面端按服务 PID 检查管道。旧服务仍可启动时会拒绝接管。请勿再运行上游客户端的还原、更新、卸载或同时启动两个管理服务。
 * 安装时核对并发模式、保存记录数、TAP 和 awdl0。切换失败会尝试恢复原服务。检查 Program Files\PodDeskWireless\setup.log。退出投送程序后双击 Windows 包内的 wireless\restore.cmd 可将 TAP 改回 nekodrop 并恢复旧服务自动启动并禁用新服务，文件及配置保留。回退后需使用支持旧版 NekoDropService 管道的客户端。真实服务日志和 Wi-Fi 配置属本机隐私，不要上传。
 
-并发开关通过 wifi-power 控制当前服务会话中的上网连接，不改变网卡归属。关闭后停止加入和扫描，保留 AWDL 功能。服务重启后恢复默认启用。wifi-auto 和 wifi-forget 修改本机服务共享的已保存配置，操作会影响其他本机用户。
+0.6.1 扫描期间会合并已发现的接入点与上一次列表，按信号强度更新排序，完成时移除未再次发现的网络。并发开关通过 wifi-power 控制当前服务会话中的上网连接，不改变网卡归属。关闭后停止加入和扫描，保留 AWDL 功能。服务重启后恢复默认启用。wifi-auto 和 wifi-forget 修改本机服务共享的已保存配置，操作会影响其他本机用户。
 
 ## 源码构建
 

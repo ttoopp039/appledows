@@ -604,10 +604,13 @@ def test_wifi_selection_power_edit_and_details(window):
     assert page.current == target
     for expected in (None, target):
         page.rows[target].info.click()
-        dialog = QApplication.activeModalWidget()
-        assert dialog.windowTitle() == target
-        dialog.findChild(QPushButton, "action").click()
+        assert not QApplication.activeModalWidget()
+        assert page.detail.name.text() == target and page.detail.isVisible()
+        assert not window.title.isVisible() and not page.edit.isVisible()
+        page.detail.connection.click()
         assert page.current == expected
+        page.detail.back.click()
+        assert window.title.isVisible() and page.edit.isVisible()
         assert page.other_list.count() + page.connected_list.count() == len(page.NETWORKS)
     assert window.airdrop.controls.power.isChecked()
 

@@ -1,10 +1,12 @@
 """Runtime bindings for the approved AirDrop canvas and record rows."""
+from math import cos, tau
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QDateTime, QSignalBlocker, Qt
+from PySide6.QtCore import QTimer, QDateTime, QPointF, QSignalBlocker, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
 
-from .airdrop import (AirDrop, Controls, DeviceField, Files, FileList, STYLES,
+from .airdrop import (AirDrop, BubbleBurst, Controls, DeviceField, Files, FileList, STYLES, motion_enabled,
                       TransferHistory, button, device_icon, label, layout)
 
 PROTOCOL = {"airdrop": "AirDrop", "localsend": "LocalSend"}
@@ -64,6 +66,50 @@ class Duration(Controls):
 class Peers(DeviceField):
     def __init__(self):
         super().__init__(preview=False)
+        self.preparing = False
+        self.pulse = QVariantAnimation(self)
+        self.pulse.setDuration(1200)
+        self.pulse.setStartValue(0.)
+        self.pulse.setEndValue(1.)
+        self.pulse.setLoopCount(-1)
+        self.pulse.valueChanged.connect(lambda _: self.update())
+
+    def set_preparing(self, preparing):
+        if self.preparing == preparing:
+            return
+        self.preparing = preparing
+        if preparing and self.isVisible() and motion_enabled():
+            self.pulse.start()
+        else:
+            self.pulse.stop()
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.preparing and motion_enabled():
+            self.pulse.start()
+
+    def hideEvent(self, event):
+        self.pulse.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        if not self.preparing:
+            return
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#438be8"))
+            painter.translate(self.rect().center())
+            moving = self.pulse.state() == QVariantAnimation.Running
+            elapsed = self.pulse.currentTime()
+            # Fast starts go straight to the final message without a loading flash.
+            ramp = min(1., max(0., (elapsed - 180) / BubbleBurst.DURATION_MS)) if moving else 1.
+            for i in range(3):
+                wave = (1 + cos(tau * (self.pulse.currentValue() - i*.16))) / 2 if moving else .5
+                painter.setOpacity(ramp * (.32 + .6 * wave))
+                radius = 3 + 1.5 * wave
+                painter.drawEllipse(QPointF((i-1)*15, 0), radius, radius)
 
     def describe(self):
         if self.target:
@@ -186,19 +232,22 @@ class LiveFiles(Files):
                     self.inbox.add_file(Path(path), received=True, created=job["created"])
             else:
                 self.request(job)
-        if not self.inbox.rows.count():
-            self.inbox.rows.addWidget(label("暂无接收文件", 13, "muted"))
+        self.update_inbox()
 
 
 class Transfers(AirDrop):
+    OFF_MESSAGE = "开启 AirDrop 或在设置中开启 LocalSend 后可选择附近设备"
+
     def __init__(self, gutter, submit):
         self.submit = submit
         self.demo = False
         super().__init__(gutter, components=(lambda: Duration(self.duration), Peers,
                                             lambda field: LiveFiles(field, submit)))
         self.devices.direct_send.connect(self.direct)
-        self.off.setText("开启 AirDrop 后可选择附近设备")
+        self.off.setText(self.OFF_MESSAGE)
         self.off.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.empty_message = None
+        self.devices.bursts_finished.connect(self.show_empty_state)
         self.power_changed(False)
 
     def duration(self, mode):
@@ -207,23 +256,37 @@ class Transfers(AirDrop):
     def direct(self, device, paths):
         self.submit("direct_send", target=device.key, paths=[str(p) for p in paths])
 
+    def show_empty_state(self):
+        if not self.devices.isEnabled() or self.devices.bursts:
+            return
+        message = self.empty_message
+        self.devices.set_preparing(message == "")
+        if not message:
+            self.off_fade.stop()
+            self.off.hide()
+        elif self.off.isHidden() or self.off.text() != message:
+            self.off.setText(message)
+            self.show_off_message()
+
     def sync(self, view):
         self.demo = view["demo"]
         self.controls.sync(view)
         radio = view["radios"]
         on = radio["airdrop"]["enabled"] or radio["localsend"]["enabled"]
         if on != self.devices.isEnabled():
+            self.empty_message = None
+            self.devices.set_preparing(False)
+            self.off.setText(self.OFF_MESSAGE)
             self.power_changed(on)
         self.devices.sync(view)
         if on:
-            if self.devices.devices:
-                self.off.hide()
-            else:
-                self.off.setText(" · ".join(radio[m]["detail"] for m in PROTOCOL if radio[m]["enabled"]))
-                self.off.graphicsEffect().setOpacity(1.)
-                self.off.show()
-        else:
-            self.off.setText("开启 AirDrop 或在设置中开启 LocalSend 后可选择附近设备")
+            # Keep startup diagnostics in the tooltip and settings. Only settled
+            # messages belong on the device canvas, including actionable errors.
+            enabled = [radio[m] for m in PROTOCOL if radio[m]["enabled"]]
+            self.empty_message = None if self.devices.devices else ""
+            if not self.devices.devices and not any(r.get("preparing") for r in enabled):
+                self.empty_message = " · ".join(r["detail"] for r in enabled)
+            self.show_empty_state()
         self.files.sync(view)
 
 

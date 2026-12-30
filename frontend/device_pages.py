@@ -1,16 +1,20 @@
 """Local-only AirPods and Wi-Fi settings for the appledows desktop preview."""
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtCore import (
+    QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
+)
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QFrame, QLineEdit, QPushButton, QScrollArea,
+    QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect, QLabel, QLineEdit, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QWidget,
 )
 
 if __package__:
+    from .discovery import Finder
     from .airdrop import STYLES, Toggle, button, graphic, label, layout, line_icon, motion_enabled, typeface
 else:
+    from discovery import Finder
     from airdrop import STYLES, Toggle, button, graphic, label, layout, line_icon, motion_enabled, typeface
 
 
@@ -23,9 +27,13 @@ PAGE_STYLE = STYLES + """
 QFrame#group, QPushButton#row { background: #f5f7fa; border-radius: 16px; }
 QPushButton#row { padding: 0; }
 QPushButton#row:hover, QPushButton#network:hover { background: #ebf1fa; }
-QPushButton#network { color: #17232d; padding: 0 6px; border-radius: 9px; }
+QPushButton#network { color: #17232d; padding: 0; border-left: none; border-radius: 9px; }
 QPushButton#info { padding: 0; text-align: center; border-radius: 16px; }
 QPushButton#info:hover { background: #deebff; }
+QPushButton#networkAction { background: #f5f7fa; color: #1967ce; padding: 0 18px; border-radius: 16px; }
+QPushButton#networkAction:hover { background: #ebf1fa; }
+QPushButton#networkAction:pressed { background: #dfedff; }
+QPushButton#networkAction:disabled { color: #8293a5; }
 QFrame#hairline { background: #dde4ec; }
 QDialog { background: #fff; }
 QLineEdit { padding: 8px 10px; border: 1px solid #acc7e8; border-radius: 9px; color: #17232d; }
@@ -86,12 +94,13 @@ class Battery(QWidget):
     def __init__(self, part, level):
         super().__init__()
         self.part = part
-        self.setFixedSize(60, 50)
+        self.setFixedSize(72, 52)
         self.reading(level)
 
     def reading(self, level, charging=None, prefix=""):
         self.level = level
-        self.text = prefix + ("—" if level is None else f"{level}%") + (" ⚡" if charging else "")
+        self.charging = charging
+        self.text = prefix + ("—" if level is None else f"{level}%")
         state = {None: "充电状态未知", True: "充电中", False: "未充电"}[charging]
         self.setAccessibleName(f"{self.part}电量 {self.text} · {state}")
         self.setToolTip(self.accessibleName())
@@ -100,15 +109,16 @@ class Battery(QWidget):
     def paintEvent(self, event):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-            circle = QRectF(17, 2, 26, 26)
-            p.setPen(QPen(QColor("#e5ebf3"), 3))
+            circle = QRectF(self.width() / 2 - 13, 2, 26, 26)
+            p.setPen(QPen(QColor("#b5ebcb" if self.charging else "#e5ebf3"), 3))
             p.drawEllipse(circle)
-            p.setPen(QPen(QColor("#e65b54" if self.level is not None and self.level <= 20 else "#287def"),
-                          3, Qt.SolidLine, Qt.RoundCap))
+            low = self.level is not None and self.level <= 20
+            color = "#16b65e" if self.charging else "#e65b54" if low else "#287def"
+            p.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(circle, 90*16, -round((self.level or 0) * 3.6 * 16))
             p.setPen(QColor("#53647b"))
             p.setFont(typeface(14, QFont.Medium))
-            p.drawText(QRectF(0, 30, 60, 20), Qt.AlignCenter, self.text)
+            p.drawText(QRectF(0, 30, self.width(), 22), Qt.AlignCenter, self.text)
 
 
 class ListeningModes(QWidget):
@@ -236,15 +246,24 @@ class Volume(QSlider):
 class AirPods(SettingsPage):
     OPTIONS = {
         "音频与路径": ("音频输出", ("AirPods Pro", "电脑扬声器"), SPEAKER),
-        "控制与手势": ("按住耳机柄", ("切换聆听模式", "唤醒语音助手"),
-                    "M8 11V5a2 2 0 0 1 4 0v7-3a2 2 0 0 1 4 0v3-1a2 2 0 0 1 4 0v5a6 6 0 0 1-6 6h-2a6 6 0 0 1-5-3l-4-6q-1-4 2-3l3 3v-3"),
-        "实时翻译（Beta 版）": ("翻译方向", ("关闭", "英语 → 中文", "中文 → 英语"),
-                       "M2 5h12M8 2v3M4 8q2 5 7 7M12 5Q10 13 2 16M12 21l5-13 5 13M14 17h6"),
+        "入耳检测": ("摘耳暂停", ("关闭", "开启"), "M5 12a7 7 0 1 1 12 5l-2 3a4 4 0 0 1-7-2M9 12a3 3 0 1 1 5 2l-2 2"),
     }
 
     def __init__(self, gutter, preview=True):
         super().__init__(gutter)
         self.setAccessibleName("AirPods")
+        self.panel = QWidget()
+        self.detail_stack = layout(self.panel, vertical=True)
+        self.detail_stack.setAlignment(Qt.AlignTop)
+        self.finder = Finder()
+        self.stack.setAlignment(Qt.Alignment())
+        self.stack.addWidget(self.panel)
+        self.stack.addWidget(self.finder)
+        self.finder.hide()
+        self.finder.dismissed.connect(self.show_controls)
+        self.finder.hero.clicked.connect(self.scan)
+        self.finder.chosen.connect(self.pick_device)
+        self.finder.bluetooth.setVisible(not preview)
         self.cells = {}
         self.settings = {}
         devices = layout()
@@ -267,8 +286,8 @@ class AirPods(SettingsPage):
             cell.addLayout(levels)
             devices.addLayout(cell, 3)
         devices.addStretch(1)
-        self.stack.addLayout(devices)
-        self.stack.addSpacing(16)
+        self.detail_stack.addLayout(devices)
+        self.detail_stack.addSpacing(16)
         self.rename = button("", "row", self.edit_name, 50)
         line = layout(self.rename, spacing=10, margin=(20, 0, 16, 0))
         line.addWidget(label("名称", 15), 1)
@@ -276,14 +295,14 @@ class AirPods(SettingsPage):
         self.rename.setAccessibleName("名称 " + self.name.text())
         line.addWidget(self.name)
         line.addWidget(glyph(line_icon(CHEVRON, 16, "#8595a6")))
-        self.stack.addWidget(self.rename)
-        self.stack.addSpacing(18)
+        self.detail_stack.addWidget(self.rename)
+        self.detail_stack.addSpacing(18)
         self.mode_title = label("聆听模式", 14, "muted", QFont.DemiBold)
-        self.stack.addWidget(self.mode_title)
-        self.stack.addSpacing(9)
+        self.detail_stack.addWidget(self.mode_title)
+        self.detail_stack.addSpacing(9)
         self.modes = ListeningModes(preview)
-        self.stack.addWidget(self.modes)
-        self.stack.addSpacing(15)
+        self.detail_stack.addWidget(self.modes)
+        self.detail_stack.addSpacing(15)
         header = layout()
         self.audio_title = label("音量", 14, "muted", QFont.DemiBold)
         header.addWidget(self.audio_title, 1)
@@ -291,20 +310,24 @@ class AirPods(SettingsPage):
         self.percent = label(f"{self.volume.value()}%" if preview else "—", 14, "muted")
         self.volume.valueChanged.connect(lambda value: self.percent.setText(f"{value}%"))
         header.addWidget(self.percent)
-        self.stack.addLayout(header)
-        self.stack.addSpacing(9)
-        self.stack.addWidget(self.volume)
-        self.stack.addSpacing(22)
+        self.detail_stack.addLayout(header)
+        self.detail_stack.addSpacing(9)
+        self.detail_stack.addWidget(self.volume)
+        self.detail_stack.addSpacing(22)
         options = group()
         rows = layout(options, vertical=True)
-        for i, (title, (_, values, icon)) in enumerate(self.OPTIONS.items()):
-            if preview:
-                self.settings[title] = values[0]
+        actions = {key: data[2] for key, data in self.OPTIONS.items()}
+        actions["搜索耳机"] = "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"
+        self.actions = {}
+        for i, (title, icon) in enumerate(actions.items()):
+            if preview and title in self.OPTIONS:
+                self.settings[title] = self.OPTIONS[title][1][0]
             if i:
                 inset = layout(margin=(56, 0, 20, 0))
                 inset.addWidget(rule())
                 rows.addLayout(inset)
-            action = button("", "row", lambda key=title: self.configure(key), 50)
+            callback = self.open_search if title == "搜索耳机" else lambda key=title: self.configure(key)
+            action = self.actions[title] = button("", "row", callback, 50)
             action.setAccessibleName(title)
             row = layout(action, spacing=13, margin=(16, 0, 16, 0))
             badge = glyph(line_icon(icon, 18, BLUE))
@@ -314,9 +337,42 @@ class AirPods(SettingsPage):
             row.addWidget(badge)
             action.caption = label(title, 15)
             row.addWidget(action.caption, 1)
+            if title == "入耳检测":
+                self.ear_state = label("左耳 · 右耳", 13, "muted")
+                self.ear_details = "左右耳均已入耳" if preview else ""
+                row.addWidget(self.ear_state)
             row.addWidget(glyph(line_icon(CHEVRON, 16, "#8595a6")))
             rows.addWidget(action)
-        self.stack.addWidget(options)
+        self.detail_stack.addWidget(options)
+
+    def show_controls(self):
+        self.finder.hide()
+        self.panel.show()
+        self.verticalScrollBar().setValue(0)
+
+    def show_search(self, can_return):
+        if self.finder.isHidden() or self.finder.closing:
+            self.finder.reset()
+            self.panel.hide()
+            self.finder.show()
+            self.verticalScrollBar().setValue(0)
+        self.finder.back.setVisible(can_return)
+
+    def open_search(self):
+        self.show_search(True)
+        self.scan()
+
+    def scan(self):
+        self.finder.set_state(True, False, "")
+        QTimer.singleShot(900, self, self.preview_results)
+
+    def preview_results(self):
+        if not self.finder.isHidden() and not self.finder.closing:
+            self.finder.update_devices({"demo": dict(kind="paired", name=self.name.text(), active=True)})
+            self.finder.set_state(False, False, "离线预览 · 点击耳机返回")
+
+    def pick_device(self, key):
+        self.finder.dismiss()
 
     def edit_name(self):
         dialog, stack = self.sheet("耳机名称")
@@ -341,8 +397,8 @@ class AirPods(SettingsPage):
     def configure(self, key):
         title, choices, _ = self.OPTIONS[key]
         dialog, stack = self.sheet(title)
-        if key.startswith("实时翻译"):
-            stack.addWidget(label("离线预览仅保存本次选择，不会录音或翻译。", 13, "muted"))
+        if key == "入耳检测":
+            stack.addWidget(label(self.ear_details, 14, "muted"))
 
         def select(value):
             self.settings[key] = value
@@ -366,7 +422,144 @@ def signal_icon(level, color=INK, size=21):
     return graphic(svg, size)
 
 
+class NetworkTitle(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setFont(typeface(23, QFont.DemiBold))
+        self.setContentsMargins(12, 0, 12, 0)
+        self.setAlignment(Qt.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.ssid = ""
+
+    def set_ssid(self, name):
+        self.ssid = name
+        self.setAccessibleName(name)
+        self.setText(self.fontMetrics().elidedText(name, Qt.ElideMiddle, self.contentsRect().width()))
+        self.setToolTip(name if self.text() != name else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.set_ssid(self.ssid)
+
+
+class NetworkDetail(SettingsPage):
+    """The list and this page have independent scroll positions."""
+
+    def __init__(self, gutter, owner):
+        super().__init__(gutter)
+        self.setAccessibleName("网络详情")
+        self.stack.setSpacing(17)
+        self.header = QWidget()
+        self.header.setFixedHeight(88)
+        bar = layout(self.header)
+        self.back = button("", "wifiBack", owner.close_details, 44)
+        self.back.setFixedWidth(44)
+        self.back.setAccessibleName("返回无线局域网")
+        self.back.setToolTip("返回无线局域网 (Esc)")
+        self.back.setIcon(QIcon(line_icon("M15 5L8 12l7 7", 24, INK)))
+        self.back.setIconSize(QSize(24, 24))
+        self.back.setStyleSheet("""
+            QPushButton { padding: 0; text-align: center; border-radius: 22px;
+                background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #f6f9fd,stop:1 #eaf1fa); }
+            QPushButton:hover { background: #dfedff; }
+            QPushButton:pressed { background: #cedff6; }
+        """)
+        bar.addWidget(self.back)
+        self.name = NetworkTitle()
+        bar.addWidget(self.name, 1)
+        bar.addSpacing(self.back.width())
+
+        self.forget = button("忽略此网络", "networkAction", owner.confirm_forget, 50)
+        self.stack.addWidget(self.forget)
+        self.preferences = group()
+        prefs = layout(self.preferences, vertical=True, margin=(20, 0, 20, 0))
+        self.auto_row = QWidget()
+        row = layout(self.auto_row, margin=(0, 7, 0, 7))
+        row.addWidget(label("自动加入", 15), 1)
+        self.auto = Toggle()
+        self.auto.setAccessibleName("自动加入")
+        self.auto.clicked.connect(owner.change_auto)
+        row.addWidget(self.auto)
+        prefs.addWidget(self.auto_row)
+        self.password_rule = rule()
+        prefs.addWidget(self.password_rule)
+        self.password = QPushButton()
+        self.password.setAccessibleName("使用新密码加入")
+        self.password.setCursor(Qt.PointingHandCursor)
+        self.password.setFixedHeight(50)
+        password_row = layout(self.password, spacing=6)
+        password_row.addWidget(label("密码", 15), 1)
+        password_row.addWidget(label("使用新密码加入", 15, "muted"))
+        password_row.addWidget(glyph(line_icon(CHEVRON, 16, "#8393a6")))
+        prefs.addWidget(self.password)
+        self.stack.addWidget(self.preferences)
+
+        facts = group()
+        rows = layout(facts, vertical=True, margin=(20, 0, 20, 0))
+        self.status = label("", 15, "muted")
+        self.security = label("", 15, "muted")
+        self.signal = label("", 15, "muted")
+        self.strength = glyph(signal_icon(3))
+        for title, value in (("连接状态", self.status), ("安全性", self.security), ("信号强度", self.signal)):
+            if rows.count():
+                rows.addWidget(rule())
+            line = layout(spacing=8)
+            caption = label(title, 15)
+            caption.setFixedHeight(50)
+            line.addWidget(caption, 1)
+            if value is self.signal:
+                line.addWidget(self.strength)
+            line.addWidget(value)
+            rows.addLayout(line)
+        self.stack.addWidget(facts)
+        self.connection = button("", "networkAction", owner.change_connection, 50)
+        self.stack.addWidget(self.connection)
+        for action in (self.forget, self.connection):
+            action.setFont(typeface(15, QFont.Medium))
+        self.message = label("", 14, "muted")
+        self.message.setContentsMargins(20, 0, 20, 0)
+        self.message.setWordWrap(True)
+        self.stack.addWidget(self.message)
+        effect = QGraphicsOpacityEffect(self.widget())
+        effect.setOpacity(1.)
+        self.widget().setGraphicsEffect(effect)
+        self.fade = QPropertyAnimation(effect, b"opacity", self)
+        self.fade.setDuration(210)
+        self.fade.setStartValue(0.)
+        self.fade.setEndValue(1.)
+        self.fade.setEasingCurve(QEasingCurve.OutCubic)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.verticalScrollBar().setValue(0)
+        if motion_enabled():
+            self.fade.start()
+
+    def display(self, name, active, security, signal, level, *, auto=None, supported=True,
+                new_password=False, busy=False, message=""):
+        self.name.set_ssid(name)
+        self.status.setText("已连接" if active else "未连接")
+        self.status.setStyleSheet("color: #1967ce;" if active else "")
+        self.security.setText(security)
+        self.signal.setText(signal)
+        self.strength.setVisible(bool(level))
+        self.strength.setPixmap(signal_icon(level, BLUE))
+        self.forget.setVisible(auto is not None)
+        self.preferences.setVisible(auto is not None or new_password)
+        self.auto_row.setVisible(auto is not None)
+        self.password_rule.setVisible(auto is not None and new_password)
+        self.auto.setChecked(bool(auto))
+        self.connection.setVisible(active or supported)
+        self.connection.setText("断开连接" if active else "加入网络")
+        self.password.setVisible(new_password)
+        self.message.setText(message)
+        self.message.setVisible(bool(message))
+        self.widget().setEnabled(not busy)
+
+
 class WiFi(SettingsPage):
+    detail_changed = Signal(bool)
     NETWORKS = {
         "Studio Demo": 3, "Demo Guest": 2, "Demo Cafe": 2, "Demo Library": 1,
         "Demo Home": 2, "Demo Office": 3, "Demo Garden": 2,
@@ -378,6 +571,9 @@ class WiFi(SettingsPage):
         self.current = next(iter(self.NETWORKS), None)
         self.last_network = self.current
         self.auto_join = {self.current, "Demo Office"} if self.current else set()
+        self.saved = set(self.auto_join)
+        self.selected = None
+        self.detail = NetworkDetail(gutter, self)
         self.edit = button("编辑", "editNetworks", self.edit_networks, 36)
         self.edit.setFont(typeface(14, QFont.Medium))
         self.edit.setStyleSheet("""
@@ -396,14 +592,18 @@ class WiFi(SettingsPage):
         overview.addWidget(label("无线局域网", 19, weight=QFont.DemiBold))
         overview.addSpacing(4)
         intro = layout(spacing=4)
-        text = label("查看可用网络，管理无线局域网的自动加入设置。", 14, "muted")
+        text = label("查看可用网络，管理自动加入设置。", 14, "muted")
         intro.addWidget(text)
         intro.addWidget(button("进一步了解…", "link", self.learn, 28))
         intro.addStretch()
+        self.source = label("", 13, "muted")
+        self.source.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.source.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        intro.addWidget(self.source)
         overview.addLayout(intro)
         overview.addSpacing(11)
         overview.addWidget(rule())
-        power = layout(margin=(41, 8, 0, 8))
+        power = layout(margin=(0, 8, 0, 8))
         power.addWidget(label("无线局域网", 15), 1)
         self.power = Toggle()
         self.power.setAccessibleName("开启无线局域网")
@@ -415,7 +615,7 @@ class WiFi(SettingsPage):
         overview.addWidget(self.connected)
         self.stack.addWidget(card)
         self.other_title = label("其他网络", 14, "muted", QFont.DemiBold)
-        self.other_title.setContentsMargins(18, 21, 0, 10)
+        self.other_title.setContentsMargins(20, 21, 0, 10)
         self.stack.addWidget(self.other_title)
         self.others = group()
         self.other_list = layout(self.others, vertical=True, margin=(20, 1, 20, 1))
@@ -428,30 +628,25 @@ class WiFi(SettingsPage):
     def network_row(self, ssid):
         row = QWidget()
         column = layout(row, vertical=True)
-        separator = layout(margin=(32, 0, 0, 0))
         row.divider = rule()
-        separator.addWidget(row.divider)
-        column.addLayout(separator)
+        column.addWidget(row.divider)
         line = layout(spacing=13)
-        row.mark = glyph(line_icon(CHECK, 20, BLUE))
-        row.mark.setFixedWidth(20)
-        row.mark.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        policy = row.mark.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        row.mark.setSizePolicy(policy)
-        line.addWidget(row.mark)
-        row.join = button(ssid, "network", lambda: self.connect_to(ssid), 46)
+        row.network_key = ssid
+        row.join = button(ssid, "network", lambda: self.connect_to(row.network_key), 46)
         row.join.setFont(typeface(15))
         line.addWidget(row.join, 1)
+        row.mark = glyph(line_icon(CHECK, 20, BLUE))
+        line.addWidget(row.mark)
         lock = glyph(graphic(f'<rect x="5" y="10" width="14" height="11" rx="2.5" fill="{INK}"/>'
                              f'<path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="{INK}" stroke-width="2.2"/>', 17))
         row.lock = lock
         lock.setAccessibleName("加密网络")
         line.addWidget(lock)
-        strength = row.strength = glyph(signal_icon(self.NETWORKS[ssid]))
+        row.level = self.NETWORKS[ssid]
+        strength = row.strength = glyph(signal_icon(row.level))
         strength.setAccessibleName(f"信号 {self.NETWORKS[ssid]} 格")
         line.addWidget(strength)
-        row.info = button("", "info", lambda: self.details(ssid), 34)
+        row.info = button("", "info", lambda: self.details(row.network_key), 34)
         row.info.setFixedWidth(34)
         row.info.setIcon(QIcon(line_icon("M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 11v5M12 8v.1", 24, BLUE)))
         row.info.setIconSize(QSize(24, 24))
@@ -494,6 +689,7 @@ class WiFi(SettingsPage):
             self.details(ssid)
             return
         self.current = ssid
+        self.saved.add(ssid)
         self.refresh()
 
     def learn(self):
@@ -518,24 +714,64 @@ class WiFi(SettingsPage):
     def edit_networks(self):
         dialog, content = self.sheet("自动加入")
         for ssid in self.NETWORKS:
-            self.auto_switch(content, ssid, ssid)
+            if ssid in self.saved:
+                self.auto_switch(content, ssid, ssid)
         content.addWidget(button("完成", "action", dialog.accept, 36))
         dialog.open()
 
-    def details(self, ssid):
-        dialog, content = self.sheet(ssid)
-        active = ssid == self.current
-        status = "已连接" if active else "未连接"
-        content.addWidget(label(f"{status}  ·  WPA2  ·  信号 {self.NETWORKS[ssid]} 格", 14, "muted"))
-        self.auto_switch(content, ssid, "自动加入")
+    def details(self, key):
+        self.selected = self.rows[key]
+        self.refresh_details()
+        self.detail_changed.emit(True)
 
-        def change():
-            if active:
-                self.current = None
-                self.refresh()
-            else:
-                self.connect_to(ssid)
+    def close_details(self):
+        if self.selected is not None:
+            self.selected = None
+            self.detail_changed.emit(False)
+
+    def refresh_details(self):
+        ssid = self.selected.network_key
+        level = self.NETWORKS[ssid]
+        self.detail.display(ssid, ssid == self.current, "WPA2", f"{level} 格", level,
+                            auto=ssid in self.auto_join if ssid in self.saved else None)
+
+    def change_auto(self, enabled):
+        ssid = self.selected.network_key
+        (self.auto_join.add if enabled else self.auto_join.discard)(ssid)
+
+    def change_connection(self):
+        ssid = self.selected.network_key
+        if ssid == self.current:
+            self.current = None
+            self.refresh()
+        else:
+            self.connect_to(ssid)
+        self.refresh_details()
+
+    def confirm_forget(self):
+        selected = self.selected
+        dialog, content = self.detail.sheet("忽略此网络？")
+        text = label(f"将删除“{self.detail.name.ssid}”的已保存配置，当前连接可能会断开。", 14, "muted")
+        text.setWordWrap(True)
+        content.addWidget(text)
+
+        def confirm():
             dialog.accept()
+            if self.selected is selected:
+                self.forget_network()
 
-        content.addWidget(button("断开连接" if active else "加入网络", "action", change, 36))
+        actions = layout(spacing=10)
+        actions.addWidget(button("取消", "link", dialog.reject, 36))
+        actions.addStretch()
+        actions.addWidget(button("忽略此网络", "action", confirm, 36))
+        content.addLayout(actions)
         dialog.open()
+
+    def forget_network(self):
+        ssid = self.selected.network_key
+        self.saved.discard(ssid)
+        self.auto_join.discard(ssid)
+        if self.current == ssid:
+            self.current = None
+        self.refresh()
+        self.close_details()

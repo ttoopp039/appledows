@@ -395,16 +395,12 @@ class BubbleBurst(QWidget):
                 p.drawEllipse(point, size, size)
 
 
-class Device(QAbstractButton):
-    def __init__(self, parent, name, kind):
+class BubbleButton(QAbstractButton):
+    """Shared entrance and exit timing for AirDrop and headphone discovery."""
+    def __init__(self, parent):
         super().__init__(parent)
-        self.setAccessibleName(name)
-        self.setText(name)
-        self.setCheckable(True)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.TabFocus)
-        self.setToolTip(name)
-        self.picture = device_icon(kind)
         self.setCursor(Qt.PointingHandCursor)
         self.progress = 1.
         self.pop = QVariantAnimation(self)
@@ -418,16 +414,6 @@ class Device(QAbstractButton):
         self.delay = QTimer(self)
         self.delay.setSingleShot(True)
         self.delay.timeout.connect(self.pop.start)
-        self.drop_target = False
-        self.job_status = ""
-        self.fraction = None
-        self.delivery = QVariantAnimation(self)
-        self.delivery.setDuration(2200)
-        self.delivery.setStartValue(0.)
-        self.delivery.setKeyValueAt(.6, 1.)
-        self.delivery.setEndValue(1.)
-        self.delivery.valueChanged.connect(lambda _: self.update())
-        self.delivery.finished.connect(self.update)
 
     def set_progress(self, value):
         self.progress = value
@@ -445,6 +431,29 @@ class Device(QAbstractButton):
     def hideEvent(self, event):
         self.delay.stop()
         self.pop.stop()
+
+
+class Device(BubbleButton):
+    def __init__(self, parent, name, kind):
+        super().__init__(parent)
+        self.setAccessibleName(name)
+        self.setText(name)
+        self.setCheckable(True)
+        self.setToolTip(name)
+        self.picture = device_icon(kind)
+        self.drop_target = False
+        self.job_status = ""
+        self.fraction = None
+        self.delivery = QVariantAnimation(self)
+        self.delivery.setDuration(2200)
+        self.delivery.setStartValue(0.)
+        self.delivery.setKeyValueAt(.6, 1.)
+        self.delivery.setEndValue(1.)
+        self.delivery.valueChanged.connect(lambda _: self.update())
+        self.delivery.finished.connect(self.update)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
         self.delivery.stop()
 
     def bubble(self):
@@ -516,6 +525,7 @@ class DeviceField(QWidget):
     selection_changed = Signal()
     direct_send = Signal(object, tuple)
     shutdown_finished = Signal()
+    bursts_finished = Signal()
 
     def __init__(self, preview=True):
         super().__init__()
@@ -571,8 +581,10 @@ class DeviceField(QWidget):
         self.bursts.remove(effect)
         effect.hide()
         effect.deleteLater()
-        if not self.bursts and not self.isEnabled():
-            self.shutdown_finished.emit()
+        if not self.bursts:
+            self.bursts_finished.emit()
+            if not self.isEnabled():
+                self.shutdown_finished.emit()
 
     def remove_device(self, device):
         if device not in self.devices:
@@ -757,7 +769,15 @@ class FileName(QLabel):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
     def resizeEvent(self, event):
-        self.setText(self.fontMetrics().elidedText(self.accessibleName(), Qt.ElideMiddle, self.width()))
+        metrics = self.fontMetrics()
+        name = self.accessibleName()
+        text = metrics.elidedText(name, Qt.ElideMiddle, self.width())
+        suffix = Path(name).suffix
+        if suffix and not text.endswith(suffix):
+            space = self.width() - metrics.horizontalAdvance(suffix)
+            if space >= metrics.horizontalAdvance("…"):
+                text = metrics.elidedText(name[:-len(suffix)], Qt.ElideRight, space) + suffix
+        self.setText(text)
 
     def mousePressEvent(self, event):
         if self.draggable and event.button() == Qt.LeftButton:
@@ -897,6 +917,21 @@ class FileList(QScrollArea):
         row.deleteLater()
 
 
+class FilePrompt(QWidget):
+    def __init__(self, path, title, hint):
+        super().__init__()
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        prompt = layout(self, vertical=True, spacing=4)
+        prompt.addStretch(2)
+        self.icon = label("")
+        self.icon.setPixmap(line_icon(path, 38, "#5b82b4"))
+        prompt.addWidget(self.icon, 0, Qt.AlignCenter)
+        prompt.addWidget(label(title, 15, "prompt", QFont.DemiBold), 0, Qt.AlignCenter)
+        self.hint = label(hint, 12, "muted")
+        prompt.addWidget(self.hint, 0, Qt.AlignCenter)
+        prompt.addStretch(3)
+
+
 class Files(QWidget):
     def __init__(self, devices, preview=True):
         super().__init__()
@@ -922,18 +957,8 @@ class Files(QWidget):
         self.zone.setMaximumHeight(16777215)
         self.zone.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.zone.setAccessibleName("添加待发文件")
-        content = QWidget()
-        content.setAttribute(Qt.WA_TransparentForMouseEvents)
-        layout(self.zone).addWidget(content)
-        prompt = layout(content, vertical=True, spacing=4)
-        prompt.addStretch(2)
-        self.folder = label("")
-        self.folder.setPixmap(line_icon(FOLDER, 38, "#5b82b4"))
-        prompt.addWidget(self.folder, 0, Qt.AlignCenter)
-        prompt.addWidget(label("拖入文件或点击添加", 15, "prompt", QFont.DemiBold), 0, Qt.AlignCenter)
-        self.help = label("可拖到窗口内任意位置", 12, "muted")
-        prompt.addWidget(self.help, 0, Qt.AlignCenter)
-        prompt.addStretch(3)
+        self.send_prompt = FilePrompt(FOLDER, "拖入文件或点击添加", "可拖到窗口内任意位置")
+        layout(self.zone).addWidget(self.send_prompt)
         right.addWidget(self.zone, 1)
         self.queue = FileList()
         right.addWidget(self.queue, 1)
@@ -941,12 +966,21 @@ class Files(QWidget):
         right.addWidget(self.review)
         self.inbox = FileList()
         left.addWidget(self.inbox, 1)
+        history = "M3 10a9 9 0 1 1 1.2 7M3 5v5h5M12 7v5l3.5 2"
+        self.empty_inbox = FilePrompt(history, "暂无接收记录", "收到的文件会显示在这里")
+        left.addWidget(self.empty_inbox, 1)
         here = Path(__file__).parent
         samples = [here / "appledows.svg", here.parent / "docs/demo-wifi.png", here / "DESIGN.md"]
         for path in sorted(filter(Path.is_file, samples), key=lambda p: p.stat().st_mtime, reverse=True) if preview else ():
             self.inbox.add_file(path, received=True)
+        self.update_inbox()
         self.devices.selection_changed.connect(self.update_queue)
         self.update_queue()
+
+    def update_inbox(self):
+        full = bool(self.inbox.rows.count())
+        self.inbox.setVisible(full)
+        self.empty_inbox.setVisible(not full)
 
     def heading(self, column, text, path):
         heading = layout(spacing=8)
@@ -960,8 +994,9 @@ class Files(QWidget):
         return heading
 
     def resizeEvent(self, event):
-        self.folder.setVisible(self.height() > 165)
-        self.help.setVisible(self.width() > 500)
+        for prompt in (self.empty_inbox, self.send_prompt):
+            prompt.icon.setVisible(self.height() > 165)
+            prompt.hint.setVisible(self.width() > 500)
 
     def pick(self):
         files, _ = QFileDialog.getOpenFileNames(self, "选择待发送的文件")
@@ -1065,6 +1100,7 @@ class AirDrop(QWidget):
             self.controls.power.toggled.connect(self.power_changed)
 
     def show_off_message(self):
+        self.off_fade.stop()
         if self.isVisible() and motion_enabled():
             self.off_fade.start()
         else:

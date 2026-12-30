@@ -1,4 +1,4 @@
-# appledows 0.6.0 桌面接口
+# appledows 0.6.1 桌面接口
 Python 3.13，所有跨模块消息为新 dict（不可二次修改），值只含 JSON 类型。错误用适合展示的简短中文，不传绝对路径及原始日志。所有用户操作由中央控制器在单线程排序。窗口 render(view) 接收完整快照。
 ```
 view={
@@ -15,7 +15,7 @@ view={
  "pods":PODS, "notice":str, "folder":str, "radios":{"localsend":STATUS,"airdrop":STATUS,"ear":STATUS}
 }
 NETWORK={"key":str,"name":str,"signal":int|null,"security":str,"saved":bool,"password":bool,"open":bool,"supported":bool}
-STATUS={"enabled":bool,"detail":str}  # detail 直接显示
+STATUS={"enabled":bool,"detail":str,"preparing"?:bool}  # AirDrop 准备中时保留详情，设备区只显示等待动画
 PODS={"source":"none|demo|ble|windows|external|aap","link":"unavailable|waiting|starting|disconnected|nearby|paired|linked|syncing|ready|stale",
  "epoch":str,"name":str,"model":str,"cells":[{"part":"left|right|case|headphone","pct":int|null,"charging":bool|null,"stale":bool}],
  "in_ear":[bool|null,bool|null],"reported":MODE|null,"shown":MODE|null,"allowed":[MODE],"pending":MODE|null,
@@ -39,7 +39,7 @@ demo(enabled:bool), scenario(name:"overlap|unconfirmed|switch|readonly|headphone
 AirDrop 允许时长由控制器维护。always 在本次运行内常开，5min 至 30min 每档相差 300 秒，使用单调时钟计时，每次重新选择都会重置。airdrop_seconds 向上取整，仅计时中有值。off 或计时结束时不允许新增收发，仍在传输的任务继续处理直到终态。控制器在最后一个任务结束后关闭引擎。旧 toggle 操作仍映射到常开和关闭。进入和退出演示、引擎停止时清空原计时。
 ## Wi-Fi
 
-进入页面与点击刷新分别发出 scan。connect 使用当次扫描签发的网络 key，disconnect 的 key 是页面显示的当前连接名称，执行前均复核。NETWORK.password 为是否支持密码输入的布尔值。真实密码仅在连接命令中短暂使用，禁止将该命令原文写入任何日志、回执或快照。后台同一时间只处理一个请求，切换演示时撤销旧代回调。并发模式经核验的服务管道使用 wifi-scan、wifi-connect、wifi-disconnect，0.6.0 新增 wifi-power、wifi-auto、wifi-forget，Windows 模式用 WLAN API。连接结果以实际状态为准。
+正式启动到其他页面时，warmup 仅对已开启且空闲、列表为空的并发服务请求一次预扫描。进入页面时读取已有结果并发出 scan，最近 8 秒内已扫描成功则只发 status。点击刷新发出 scan。connect 使用当次扫描签发的网络 key，disconnect 的 key 是页面显示的当前连接名称，执行前均复核。NETWORK.password 为是否支持密码输入的布尔值。真实密码仅在连接命令中短暂使用，禁止将该命令原文写入任何日志、回执或快照。扫描期间按可见网络变化发布 busy=scan 的快照。手动开关和连接可中止只读扫描或状态轮询，先撤销旧代结果，再提交新操作。修改网络的请求互斥，切换演示时撤销旧代回调。并发模式经核验的服务管道使用 wifi-scan、wifi-connect、wifi-disconnect，0.6.0 新增 wifi-power、wifi-auto、wifi-forget，Windows 模式用 WLAN API。连接结果以实际状态为准。
 
 ## 耳机
 
@@ -49,7 +49,7 @@ poddesk.ear.Ear(emit:Callable[[dict],None])。方法 start(standby:bool=false), 
 ## 收发
 poddesk.drop.Drop(protocol:str,folder:str,emit:Callable[[dict],None]) 每协议单独实例。start(), send(job:str,target:str,paths:list[str]), answer(offer:str,accept:bool), cancel(job:str), close()。命令均由单独工作线程调用。发现目标和来件用各自的不透明 key（中央另包代次），发送 job 由中央提供，接收 job 用原始 offer 的 key。emit 字段如下。
 ```
-{"event":"status","detail":str}
+{"event":"status","detail":str,"preparing"?:bool}
 {"event":"awdl","state":"ready|up|down"} # ready 仅表示进程就绪，up 表示接口可用
 {"event":"peer","key":str,"name":str}
 {"event":"gone","key":str}

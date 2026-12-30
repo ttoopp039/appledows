@@ -161,12 +161,16 @@ class Preview(QMainWindow):
             else:
                 self.airdrop, self.history, self.pods, self.wifi = pages(gutter)
             header.addWidget(self.wifi.edit)
+            header.addWidget(self.wifi.detail.header, 1)
+            self.wifi.detail_changed.connect(self.show_wifi_detail)
+            QShortcut(QKeySequence("Esc"), self.wifi.detail.header, activated=self.wifi.close_details)
             content = QVBoxLayout(self.body)
             content.setContentsMargins(0, 0, 0, 0)
             content.addWidget(self.airdrop)
             content.addWidget(self.history)
             content.addWidget(self.pods)
             content.addWidget(self.wifi)
+            content.addWidget(self.wifi.detail)
             self.setAcceptDrops(True)
             QShortcut(QKeySequence.Open, self, activated=self.pick_files)
             if pages is None:
@@ -283,6 +287,13 @@ class Preview(QMainWindow):
         self.nav["settings"] = gear
         return rail
 
+    def show_wifi_detail(self, opened):
+        self.title.setVisible(not opened)
+        self.wifi.detail.header.setVisible(opened)
+        self.wifi.detail.setVisible(opened)
+        self.wifi.setVisible(self.page == "wifi" and not opened)
+        self.wifi.edit.setVisible(self.page == "wifi" and not opened)
+
     def navigate(self, page):
         section = "send" if page in DROP_TABS else page
         if section not in self.nav:
@@ -295,8 +306,8 @@ class Preview(QMainWindow):
             self.airdrop.setVisible(page == "send")
             self.history.setVisible(page == "history")
             self.pods.setVisible(page == "pods")
-            self.wifi.setVisible(page == "wifi")
-            self.wifi.edit.setVisible(page == "wifi")
+            self.wifi.selected = None
+            self.show_wifi_detail(False)
         self.title.setText(self.nav[section].accessibleName())
         self.tabs.setVisible(section == "send")
         for key, action in self.nav.items():

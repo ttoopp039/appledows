@@ -87,7 +87,8 @@ def networks(items):
             security = "open"
         supported = bool(item.connectable and (profile or security == "open" or
                          (security in ("wpa2-psk", "wpa3-sae") and item.cipher == 4)))
-        rows.append(Network(name, security, min(100, item.quality), bool(profile), profile, supported))
+        rows.append(Network(name, security, min(100, item.quality), bool(profile), profile, supported,
+                            connected=bool(item.flags & 1)))
         if item.flags & 1:
             current = name
     return current, rows
@@ -182,7 +183,6 @@ class Windows:
         items = entries(api, api.WlanGetAvailableNetworkList, Available, handle,
                         c.byref(self.guid), 0, None)
         current, rows = networks(items)
-        self._profiles(api, handle)
         return current, [replace(n, auto=self.profiles.get(n.profile)) for n in rows]
 
     def _profiles(self, api, handle):
@@ -229,7 +229,7 @@ class Windows:
                 or action == "auto" and self.profiles.get(target) != value):
             raise WifiError("Windows 未确认网络配置更改")
 
-    def run(self, action, target, password, previous, stop):
+    def run(self, action, target, password, previous, stop, progress=None):
         with client() as (api, handle):
             guid = c.byref(self.guid)
             if stop.is_set():
@@ -238,18 +238,28 @@ class Windows:
                 self._power(api, handle, password if action == "power" else None, stop)
                 if action in ("auto", "forget"):
                     self._manage(api, handle, action, target, password)
-                if not self.power:
+                elif action != "scan" or not self.power:
                     self._profiles(api, handle)
+                if not self.power:
                     return None, []
                 if action not in ("scan", "power"):
                     return self._list(api, handle)
             if action in ("scan", "power"):
                 if stop.is_set():
                     raise WifiError("已取消")
+                # Read the WLAN cache immediately. Drivers may expose individual
+                # BSS updates or one complete list. Never invent intermediate rows.
+                if progress:
+                    progress(*self._list(api, handle))
                 check(api.WlanScan(handle, guid, None, None, None))
-                if stop.wait(4):
-                    raise WifiError("已取消")
-                return self._list(api, handle)
+                self._profiles(api, handle)
+                for _ in range(20):
+                    if stop.wait(.2):
+                        raise WifiError("已取消")
+                    current, rows = self._list(api, handle)
+                    if progress:
+                        progress(current, rows)
+                return current, rows
             current, rows = self._list(api, handle)
             if current != previous or stop.is_set():
                 raise WifiError("当前连接已变化，请刷新")
@@ -273,6 +283,7 @@ class Windows:
                     if action == "connect" and not net.saved and hasattr(api, "WlanSaveTemporaryProfile"):
                         # Save only the successfully connected temporary profile for this user.
                         if not api.WlanSaveTemporaryProfile(handle, guid, c.c_wchar_p(net.name), None, 2, False, None):
+                            self._profiles(api, handle)
                             return self._list(api, handle)
                     return current, rows
             raise WifiError("Windows 未确认网络切换，请核对密码后刷新")

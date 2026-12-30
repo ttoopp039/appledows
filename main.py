@@ -66,6 +66,8 @@ class Desktop(QObject):
             self.runtime.dispatch({"op": "demo", "enabled": True})
         elif not args.screenshot:
             self.runtime.dispatch({"op": "follow_ear"})
+            if args.page != "wifi":
+                self.runtime.dispatch({"op": "wifi", "action": "warmup"})
         if args.scenario:
             self.runtime.dispatch({"op": "scenario", "name": args.scenario})
         self.runtime.thread.start()

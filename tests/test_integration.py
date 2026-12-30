@@ -205,6 +205,8 @@ def test_normal_start_tray_restore_and_exit(app, tmp_path, monkeypatch):
     monkeypatch.setattr(main, "QStandardPaths", Mock())
     main.QStandardPaths.writableLocation.return_value = str(tmp_path)
     monkeypatch.setattr(main, "Runtime", lambda folder, **opts: Runtime(folder, factory=Worker, **opts))
+    warmup = Mock()
+    monkeypatch.setattr(wifi, "warm_cache", warmup)
     monkeypatch.setattr(main, "QSystemTrayIcon", Mock())
     monkeypatch.setattr(main, "set_taskbar_icon", lambda w: None)
     args = SimpleNamespace(screenshot=None, demo=False, scenario=None, page="send")
@@ -226,6 +228,8 @@ def test_normal_start_tray_restore_and_exit(app, tmp_path, monkeypatch):
     finally:
         desktop.stop()
     desktop.tray.hide.assert_called_once()
+    warmup.assert_called_once_with()
+    warmup.return_value.set.assert_called_once_with()
     assert not desktop.runtime.thread.is_alive()
 
 

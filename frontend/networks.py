@@ -2,9 +2,8 @@
 from PySide6.QtWidgets import QLineEdit, QSizePolicy
 
 from .airdrop import FileList, Toggle, button, label, layout
-from .device_pages import WiFi
+from .device_pages import WiFi, signal_icon
 from .headphones import note
-from .transfers import clear
 
 
 class Networks(WiFi):
@@ -16,6 +15,7 @@ class Networks(WiFi):
         self.items = {}
         self.snapshot = None
         super().__init__(gutter)
+        self.detail.password.clicked.connect(self.new_password)
         self.power.clicked.connect(self.toggle_power)
         self.power.setChecked(False)
         self.power.setEnabled(False)
@@ -38,43 +38,80 @@ class Networks(WiFi):
         self.submit("wifi", action="power", enabled=enabled)
 
     def sync(self, state):
+        if self.selected is not None and (state["power"] is False or self.state["source"] != state["source"]):
+            self.close_details()
         self.state = state
-        busy = state["busy"] not in ("", "status")
+        busy = state["busy"] not in ("", "status", "scan")
         self.power.setChecked(state["power"] is True)
         self.power.setEnabled(not busy and state["manage"] and state["power"] is not None)
         self.edit.setEnabled(not busy and bool(state["profiles"]))
-        self.refresh_button.setEnabled(not busy)
+        self.refresh_button.setEnabled(not busy and state["busy"] != "scan")
         self.refresh_button.setText("扫描中…" if state["busy"] == "scan" else "刷新")
-        message = state["issue"] or state["source"] or "正在读取无线状态…"
+        source = state["source"]
+        self.source.setText(source)
+        self.source.setVisible(bool(source))
+        message = state["issue"] or ("" if source else "正在读取无线状态…")
         if state["source"] and not state["manage"]:
             message += " · 开关和网络管理需要 0.6.0 无线服务"
         elif state["power"] is False:
             message += " · 已关闭"
         elif state["power"] is None:
             message += " · 开关状态未知"
-        if busy and state["busy"] != "scan":
-            message += " · 等待确认…"
-        self.status.setText(message)
+        if state["busy"] == "scan" and state["power"] and not state["networks"]:
+            message += " · 正在搜索附近网络…"
+        if busy:
+            message += " · 正在切换开关…" if state["busy"] == "power" else " · 等待确认…"
+        self.status.setText(message.removeprefix(" · "))
         self.connected.setEnabled(not busy)
         self.others.setEnabled(not busy)
         snapshot = (state["networks"], state["current"], state["power"])
-        if self.snapshot == snapshot:
-            return
-        self.snapshot = snapshot
-        clear(self.connected_list)
-        clear(self.other_list)
-        self.rows = {}
-        networks = list(state["networks"])
+        if self.snapshot != snapshot:
+            self.snapshot = snapshot
+            self.sync_rows(state)
+        if self.selected is not None:
+            self.refresh_details()
+
+    def sync_rows(self, state):
+        previous = self.items
+        networks = sorted(state["networks"], key=lambda n: (n["signal"] is None, -(n["signal"] or 0)))
         current = state["current"]
         if current and not any(n["name"] == current for n in networks):
             networks.insert(0, dict(key="current", name=current, signal=None, security="安全类型未知",
                                     saved=False, open=False, supported=False))
         self.items = {n["key"]: n for n in networks}
-        self.current = next((k for k, n in self.items.items() if n["name"] == current), None)
+        matches = [k for k, n in self.items.items() if n["name"] == current]
+        self.current = next((k for k in matches if self.items[k].get("connected")),
+                            matches[0] if matches else None)
         self.NETWORKS = {k: (3 if n["signal"] >= 70 else 2 if n["signal"] >= 40 else 1)
                          if n["signal"] is not None else 0 for k, n in self.items.items()}
+        # Keep the same widgets on refresh even though an explicit scan rotates
+        # selection keys. Never transfer a button to a different security profile.
+        reusable = {}
+        for key, row in self.rows.items():
+            n = previous[key]
+            identity = (n["name"], n["security"], n.get("profile"), n["saved"])
+            reusable.setdefault(identity, []).append(row)
+        self.rows = {}
+        index = 0
         for key, net in self.items.items():
-            row = self.rows[key] = self.network_row(key)
+            identity = (net["name"], net["security"], net.get("profile"), net["saved"])
+            matches = reusable.get(identity)
+            row = matches.pop(0) if matches else self.network_row(key)
+            row.network_key = key
+            self.rows[key] = row
+            active = self.current == key
+            target = self.connected_list if active else self.other_list
+            position = 0 if active else index
+            if target.indexOf(row) != position:
+                target.insertWidget(position, row)
+                row.show()
+            if not active:
+                index += 1
+            level = self.NETWORKS[key]
+            if row.level != level:
+                row.strength.setPixmap(signal_icon(level))
+                row.strength.setAccessibleName(f"信号 {level} 格")
+                row.level = level
             name = net["name"]
             row.join.setText(name.replace("&", "&&"))
             row.join.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -82,7 +119,14 @@ class Networks(WiFi):
             row.info.setAccessibleName(name + " 网络详情")
             row.lock.setVisible(not net["open"] and net["security"] not in ("安全类型未知", "其他安全类型"))
             row.strength.setVisible(net["signal"] is not None)
-            row.strength.setToolTip(str(net["signal"]) + "%")
+            row.strength.setToolTip(str(net["signal"]) + "%" if net["signal"] is not None else "信号未知")
+        for rows in reusable.values():
+            for row in rows:
+                if row is self.selected:
+                    self.close_details()
+                row.hide()
+                row.setParent(None)
+                row.deleteLater()
         self.refresh()
         for key, row in self.rows.items():
             row.join.setAccessibleName(("已连接 " if self.current == key else "加入 ") + self.items[key]["name"])
@@ -106,7 +150,8 @@ class Networks(WiFi):
             self.password_sheet(net)
 
     def password_sheet(self, net):
-        dialog, content = self.sheet("加入网络")
+        page = self.detail if self.selected is not None else self
+        dialog, content = page.sheet("加入网络")
         note(content, net["name"] + " · " + net["security"])
         entry = QLineEdit()
         entry.setEchoMode(QLineEdit.Password)
@@ -147,7 +192,18 @@ class Networks(WiFi):
             self.submit("wifi", action=action, key=profile["key"], enabled=enabled)
 
         toggle.clicked.connect(lambda on: change("auto", on))
-        forget = button("忘记", "link", lambda: change("forget"))
+        def ask_forget():
+            prompt, body = self.sheet("忽略此网络？")
+            note(body, f"将删除“{profile['name']}”的已保存配置，当前连接可能会断开。")
+            actions = layout(spacing=10)
+            actions.addWidget(button("取消", "link", prompt.reject, 36))
+            actions.addStretch()
+            actions.addWidget(button("忽略此网络", "action", prompt.accept, 36))
+            body.addLayout(actions)
+            prompt.accepted.connect(lambda: change("forget"))
+            prompt.open()
+
+        forget = button("忘记", "link", ask_forget)
         forget.setEnabled(self.state["manage"])
         forget.setToolTip("删除已保存网络，可能会断开连接")
         line.addWidget(forget)
@@ -164,29 +220,44 @@ class Networks(WiFi):
         content.addWidget(button("完成", "action", dialog.accept, 36))
         dialog.open()
 
-    def details(self, key):
+    def selected_profile(self):
+        net = self.items[self.selected.network_key]
+        if self.state["manage"] and net["saved"]:
+            name = net.get("profile") or net["name"]
+            return next((p for p in self.state["profiles"] if p["name"] == name), None)
+
+    def refresh_details(self):
+        key = self.selected.network_key
         net = self.items[key]
         active = key == self.current
-        dialog, content = self.sheet("网络详情")
-        note(content, net["name"])
-        signal = "未知" if net["signal"] is None else str(net["signal"]) + "%"
-        note(content, ("已连接" if active else "未连接") + " · " + net["security"] + " · 信号 " + signal)
-        for profile in self.state["profiles"]:
-            if profile["name"] == net.get("profile", net["name"]):
-                self.profile(content, profile, dialog, "自动加入")
-                break
+        profile = self.selected_profile()
+        signal = "未知" if net["signal"] is None else f'{net["signal"]}%'
+        busy = self.state["busy"] not in ("", "status", "scan")
+        message = self.state["issue"]
+        if busy:
+            message = "正在等待无线服务确认…"
+        elif not active and not net["supported"] and not message:
+            message = "当前安全类型暂不支持，请使用 Windows 网络设置。"
+        self.detail.display(net["name"], active, net["security"], signal, self.NETWORKS[key],
+                            auto=profile["auto"] if profile else None, supported=net["supported"],
+                            new_password=not active and net["supported"] and net["saved"] and net.get("password", False),
+                            busy=busy, message=message)
 
-        def change():
-            dialog.accept()
-            if active:
-                self.submit("wifi", action="disconnect", key=net["name"])
-            else:
-                self.connect_to(key)
+    def change_auto(self, enabled):
+        if profile := self.selected_profile():
+            self.detail.auto.setChecked(profile["auto"])
+            self.submit("wifi", action="auto", key=profile["key"], enabled=enabled)
 
-        if active or net["supported"]:
-            content.addWidget(button("断开连接" if active else "加入网络", "action", change, 36))
+    def forget_network(self):
+        if profile := self.selected_profile():
+            self.submit("wifi", action="forget", key=profile["key"])
+
+    def change_connection(self):
+        key = self.selected.network_key
+        if key == self.current:
+            self.submit("wifi", action="disconnect", key=self.items[key]["name"])
         else:
-            note(content, "当前安全类型暂不支持，请使用 Windows 网络设置。")
-        if net.get("saved") and net.get("password") and not active:
-            content.addWidget(button("使用新密码", "link", lambda: (dialog.accept(), self.password_sheet(net))))
-        dialog.open()
+            self.connect_to(key)
+
+    def new_password(self):
+        self.password_sheet(self.items[self.selected.network_key])

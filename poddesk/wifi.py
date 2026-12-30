@@ -1,5 +1,6 @@
 """Wi-Fi selection, validated service access, and per-scan network identities."""
 from dataclasses import dataclass
+from copy import copy
 import json
 import threading
 import unicodedata
@@ -33,9 +34,10 @@ class Network:
     profile: str = ""
     supported: bool = True
     auto: bool | None = None
+    connected: bool = False
 
     def public(self, key):
-        return dict(key=key, name=self.name, auto=self.auto, profile=self.profile or self.name, signal=self.quality, saved=self.saved,
+        return dict(key=key, name=self.name, connected=self.connected, auto=self.auto, profile=self.profile or self.name, signal=self.quality, saved=self.saved,
                     security=SECURITY.get(self.security, "其他安全类型"),
                     password=self.security in PERSONAL, open=self.security == "open",
                     supported=self.supported and (self.security in PERSONAL | {"open", "owe"} or self.saved))
@@ -102,7 +104,7 @@ class Concurrent:
                          and type(item.get("auto")) is bool}
         return service_networks(state) if self.power else (None, [])
 
-    def manage_station(self, action, target, value, stop):
+    def manage_station(self, action, target, value, stop, progress):
         with radio.service_pipe(self.pid) as (h, _, state):
             if not self.available(state) or type(state.get("stationEnabled")) is not bool:
                 raise WifiError("请先升级 appledows 无线服务至 0.6.0")
@@ -119,14 +121,16 @@ class Concurrent:
             if stop.is_set():
                 raise WifiError("已取消")
             radio.write_frame(h, json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
-        for _ in range(75):
-            if stop.wait(.4):
+        for _ in range(300):
+            if stop.wait(.1):
                 raise WifiError("已取消")
             with radio.service_pipe(self.pid) as (_, _, state):
                 if not self.available(state):
                     continue
                 result = self.observe(state)
-                if (action == "power" and self.power == value and not state.get("scanning")
+                if action == "power" and value and self.power and state.get("scanning") and progress:
+                    progress(*result)
+                if (action == "power" and self.power == value and (not value or not state.get("scanning"))
                         or action == "auto" and self.profiles.get(target) == value
                         or action == "forget" and target not in self.profiles):
                     return result
@@ -137,9 +141,9 @@ class Concurrent:
         return (state.get("mode") == "concurrent" and state.get("effectiveMode", "concurrent") == "concurrent"
                 and state.get("modeChanging", False) is False and state.get("radio") == "on")
 
-    def run(self, action, target, password, previous, stop):
+    def run(self, action, target, password, previous, stop, progress=None):
         if action in ("power", "auto", "forget"):
-            return self.manage_station(action, target, password, stop)
+            return self.manage_station(action, target, password, stop, progress)
         with radio.service_pipe(self.pid) as (h, pid, state):
             if not self.available(state):
                 raise WifiError("无线模式已变化，请刷新网络列表")
@@ -149,6 +153,8 @@ class Concurrent:
             if not self.power:
                 raise WifiError("无线局域网已关闭")
             if action == "scan":
+                if progress:
+                    progress(current, rows)
                 cmd = {"do": "wifi-scan"}
             elif current != previous:
                 raise WifiError("当前连接已变化，请先刷新")
@@ -170,8 +176,10 @@ class Concurrent:
                 radio.write_frame(h, json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
             del password, cmd
         # Never treat submitting a command as proof of a connection.
-        for step in range(60 if action == "scan" else 100):
-            if stop.wait(0.4):
+        scanning = action == "scan"
+        started = state.get("scanning") is True
+        for step in range(240 if scanning else 100):
+            if stop.wait(.1 if scanning else .4):
                 raise WifiError("已取消")
             with radio.service_pipe(self.pid) as (_, _, state):
                 # The same service restarts its radio during a station change.
@@ -183,8 +191,11 @@ class Concurrent:
                     raise WifiError("无线服务正在切换，请稍后刷新")
                 current, rows = self.observe(state)
                 if action == "scan":
-                    if step >= 1 and state.get("scanning") is False:
+                    started |= state.get("scanning") is True
+                    if (started or step >= 4) and state.get("scanning") is False:
                         return current, rows
+                    if progress:
+                        progress(current, rows)
                 elif action == "connect":
                     if current == target.name:
                         return current, rows
@@ -193,6 +204,27 @@ class Concurrent:
                 elif not current and not state.get("ssid") and state.get("wifi") in ("", "disconnected", "off", "idle"):
                     return current, rows
         raise WifiError("无线服务未在预期时间内确认，请刷新查看最新状态")
+
+
+def _warm_cache(cancel):
+    # Some radios return all BSS events together after a long sweep. Seed only
+    # the service's own volatile cache. Never wake a radio or touch Windows WLAN.
+    try:
+        with radio.service_pipe() as (handle, _, state):
+            if (Concurrent.available(state) and state.get("stationEnabled") is True
+                    and state.get("wifi") in ("", "idle", "disconnected") and not state.get("ssid")
+                    and state.get("networks") == [] and state.get("scanning") is False
+                    and not cancel.is_set()):
+                radio.write_frame(handle, b'{"do":"wifi-scan"}\n')
+    except (ValueError, OSError):
+        # Optional service. Opening the page performs the normal provider check.
+        return
+
+
+def warm_cache():
+    cancel = threading.Event()
+    threading.Thread(target=_warm_cache, args=(cancel,), daemon=True, name="appledows Wi-Fi cache").start()
+    return cancel
 
 
 def select_provider():
@@ -225,7 +257,7 @@ class Demo:
                      Network("云杉公寓", "wpa3-sae", 68),
                      Network("访客网络", "open", 46), Network("楼下咖啡馆", "wpa2-psk", 30)]
 
-    def run(self, action, target, password, previous, stop):
+    def run(self, action, target, password, previous, stop, progress=None):
         if action == "power":
             self.power = password
             if not self.power:
@@ -260,6 +292,33 @@ class Session:
         self.rows = {}
         self.profiles = {}
         self.current = None
+        self.published = None
+
+    def take_over(self, previous):
+        # A read-only scan can be retired without waiting for the OS. Use only
+        # its last published immutable tables, never the in-flight request.
+        self.published = previous.published
+        if self.published:
+            provider, self.rows, self.profiles, self.current = self.published
+            self.provider = copy(provider)
+
+    def _snapshot(self, current, rows, preserve, busy):
+        old = {(n.name, n.security, n.profile, n.saved): k
+               for k, n in self.rows.items()} if preserve else {}
+        self.rows = {}
+        ordered = sorted(rows, key=lambda n: (n.quality is None, -(n.quality or 0), n.name.casefold(), n.security))
+        for n in ordered:
+            identity = (n.name, n.security, n.profile, n.saved)
+            self.rows[old.pop(identity, None) or uuid4().hex] = n
+        profiles = self.provider.profiles
+        prior = {name: k for k, name in self.profiles.items()} if preserve else {}
+        self.profiles = {prior.get(name) or uuid4().hex: name for name in profiles}
+        self.current = current
+        self.published = (copy(self.provider), self.rows, self.profiles, current)
+        return dict(source=self.provider.label, power=self.provider.power, manage=self.provider.manage,
+                    current=current, busy=busy, issue="",
+                    profiles=[dict(key=k, name=name, auto=profiles[name]) for k, name in self.profiles.items()],
+                    networks=[n.public(k) for k, n in self.rows.items()])
 
     def start(self, action, key, password):
         if self.demo:
@@ -270,6 +329,7 @@ class Session:
 
     def _execute(self, action, key, password):
         result = empty()
+        latest = None
         try:
             if action in ("scan", "status") and not self.demo:
                 previous = self.provider
@@ -291,26 +351,28 @@ class Session:
                 raise WifiError("连接已变化，请刷新后重试")
             if action == "connect" and not self.demo:
                 check_password(target, password)
-            current, rows = self.provider.run(action, target, password, self.current, self.stop)
-            self.current = current
-            # Passive polling must not invalidate an open password dialog.
-            old = {(n.name, n.security, n.profile, n.saved): k for k, n in self.rows.items()} if action == "status" else {}
-            self.rows = {}
-            for n in sorted(rows, key=lambda n: -(n.quality or 0)):
-                identity = (n.name, n.security, n.profile, n.saved)
-                self.rows[old.pop(identity, None) or uuid4().hex] = n
-            profiles = self.provider.profiles
-            prior = {name: k for k, name in self.profiles.items()} if action == "status" else {}
-            self.profiles = {prior.get(name) or uuid4().hex: name for name in profiles}
-            result.update(power=self.provider.power, manage=self.provider.manage,
-                          profiles=[dict(key=k, name=name, auto=profiles[name]) for k, name in self.profiles.items()])
-            result.update(source=self.provider.label, current=current,
-                          networks=[n.public(k) for k, n in self.rows.items()])
+
+            def progress(current, rows):
+                nonlocal latest
+                if self.stop.is_set():
+                    raise WifiError("已取消")
+                sample = (current, rows, self.provider.power, self.provider.profiles)
+                if sample != latest:
+                    self.emit(self._snapshot(current, rows, latest is not None, "scan"))
+                    latest = sample
+
+            current, rows = self.provider.run(action, target, password, self.current, self.stop, progress)
+            result = self._snapshot(current, rows, action == "status" or latest is not None, "")
         except WifiError as exc:
             result["issue"] = str(exc)
         except Exception:
             result["issue"] = "无法读取无线网络，请检查无线服务后刷新"
-        if result["issue"]:
+        if result["issue"] and latest is not None and self.published:
+            # A timeout does not mean the user turned off Wi-Fi.
+            self.take_over(self)
+            result = self._snapshot(self.current, list(self.rows.values()), True, "") | {"issue": result["issue"]}
+        elif result["issue"]:
+            self.published = None
             self.rows = {}
             self.profiles = {}
             self.current = None

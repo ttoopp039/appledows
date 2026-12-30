@@ -1,10 +1,9 @@
 """AirPods controls reflect confirmed readings and the current Windows render endpoint."""
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
-from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import QSizePolicy
 
-from .airdrop import button, label, layout
-from .device_pages import AirPods, group
-from .transfers import clear
+from .airdrop import Toggle, button, label, layout
+from .device_pages import AirPods
 
 MODES = ("transparency", "adaptive", "anc")
 LINK = dict(waiting="等待 Windows 连接", starting="正在启动", stale="数据已过期", nearby="附近广播 · 估算",
@@ -26,7 +25,9 @@ class Headphones(AirPods):
         self.p = {}
         self.audio = {}
         self.selected_output = None
-        self.devices = None
+        self.devices = {}
+        self.connecting = False
+        self.search_complete = False
         self.name.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.name.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.name.setMaximumWidth(360)
@@ -35,32 +36,87 @@ class Headphones(AirPods):
         self.playback.timeout.connect(self.volume_changed)
         self.volume.valueChanged.connect(self.queue_volume)
         self.modes.buttons.idClicked.connect(self.choose)
-        self.stack.addSpacing(12)
-        self.info = note(self.stack, "")
-        self.panel = group()
-        self.stack.addWidget(self.panel)
-        self.listing = layout(self.panel, vertical=True, spacing=4, margin=(12, 10, 12, 10))
-        head = layout()
-        self.search = button("搜索耳机", "link", self.scan)
-        head.addWidget(self.search)
-        head.addStretch()
-        head.addWidget(button("蓝牙设置", "link", lambda: submit("bluetooth_settings")))
-        self.listing.addLayout(head)
-        self.rows = layout(vertical=True, spacing=4)
-        self.listing.addLayout(self.rows)
-        self.pause = button("摘耳暂停", "always", self.media)
-        self.pause.setCheckable(True)
-        self.listing.addWidget(self.pause)
-        for btn in self.findChildren(QPushButton):
-            if btn.accessibleName().startswith("实时翻译"):
-                btn.caption.setText("实时翻译（Beta 版） · 暂不可用")
+        self.info = note(self.detail_stack, "")
+        self.info.setContentsMargins(10, 8, 10, 0)
+        self.search = self.finder.scan
+        self.finder.bluetooth_requested.connect(lambda: submit("bluetooth_settings"))
+        self.finder.dismissed.connect(self.stop_browsing)
+        self.browsing = False
+        self.connection = None
+        self.pause = None
+        self.show_search(False)
+
+    def stop_browsing(self):
+        self.browsing = False
+
+    def open_search(self):
+        self.browsing = True
+        self.show_search(True)
+        self.sync_search()
+        self.scan()
 
     def scan(self):
-        self.submit("ear_search")
+        if not self.p.get("searching") and not self.p.get("connecting"):
+            self.submit("ear_search")
 
-    def media(self):
-        self.pause.setChecked(self.p["media"])
-        self.submit("media", epoch=self.p["epoch"], enabled=not self.p["media"])
+    def pick_device(self, key):
+        device = self.devices.get(key)
+        if not device or self.p.get("connecting") or self.finder.closing:
+            return
+        if device.get("active") and self.connection:
+            self.finder.dismiss()
+        elif device["kind"] == "paired":
+            self.submit("attach", device=key)
+        elif device["kind"] == "broadcast":
+            if self.connection:
+                self.finder.hint.setText("附近广播无法确认归属，请在蓝牙设置中配对后连接")
+            else:
+                self.submit("ear_select", device=key)
+        elif not self.demo:
+            self.submit("bluetooth_settings")
+        else:
+            self.finder.hint.setText("离线演示中无法配对新耳机")
+
+    def sync_search(self):
+        p = self.p
+        connected = (p["link"] in ("ready", "linked", "syncing") and
+                     p["source"] not in ("none", "ble"))
+        if p["source"] == "windows" and not p["model"] and not any(
+                d.get("selected") and d.get("connected") for d in p["devices"]):
+            connected = False
+        identity = (p["epoch"], p["name"], p["source"]) if connected else None
+        if identity != self.connection:
+            self.browsing = False
+            self.connection = identity
+        if connected and (not self.browsing or self.finder.closing):
+            if not self.finder.isHidden():
+                self.finder.dismiss()
+            return
+        searching, connecting = p.get("searching", False), p.get("connecting", False)
+        devices = {d["key"]: d for d in p["devices"] if d.get("audio", True) and not d.get("stale")}
+        if devices != self.devices or connecting != self.connecting:
+            self.devices = devices
+            self.connecting = connecting
+            self.finder.update_devices(devices, connecting)
+        self.show_search(connected)
+        self.finder.bluetooth.setVisible(not self.demo and self.radio_on)
+        issue = p.get("search_issue") or ""
+        if not issue and (connected or p["link"] not in ("nearby", "waiting", "linked")):
+            issue = p["issue"]
+        if not issue and p["link"] == "nearby" and any(d.get("selected") for d in devices.values()):
+            parts = {"left": "左耳", "right": "右耳", "case": "充电盒", "headphone": "耳机"}
+            readings = [f'{parts[c["part"]]} {c["pct"]}%' for c in p["cells"]
+                        if not c.get("stale") and c["pct"] is not None]
+            issue = "附近广播 · 电量估算  " + "  ".join(readings) if readings else p["issue"]
+        if not issue and not devices and self.search_complete and not searching:
+            issue = "未找到耳机，请打开充电盒并靠近电脑后重试"
+        self.finder.set_state(searching, connecting, issue)
+
+    def media(self, epoch):
+        if self.pause:
+            self.pause.setChecked(self.p["media"])
+        if epoch == self.p["epoch"]:
+            self.submit("media", epoch=epoch, enabled=not self.p["media"])
 
     def choose(self, index):
         self.select_reported()
@@ -85,6 +141,11 @@ class Headphones(AirPods):
 
     def sync(self, view):
         p, audio = view["pods"], view["audio"]
+        self.radio_on = view["radios"]["ear"]["enabled"]
+        if not self.radio_on or p["devices"]:
+            self.search_complete = False
+        elif self.p.get("searching") and not p.get("searching"):
+            self.search_complete = True
         self.p, self.audio = p, audio
         self.demo = view["demo"]
         if self.selected_output != audio["current"]:
@@ -128,36 +189,27 @@ class Headphones(AirPods):
         elif ready and p["reported"] == "off":
             state = "已关闭"
         self.mode_title.setText("聆听模式 · " + state)
-        ears = "  ".join(side + {True: "入耳", False: "未入耳", None: "未知"}[val]
-                         for side, val in zip(("左", "右"), p["in_ear"])) if ready and not single else ""
-        self.info.setText(" · ".join(dict.fromkeys(filter(None, (p["model"], LINK[p["link"]], ears,
-                          p["issue"], p.get("case_hint"), p.get("search_issue"), p["media_issue"], audio["issue"])))))
-        self.search.setEnabled(not p.get("searching") and not p.get("connecting"))
-        self.search.setText("搜索中…" if p.get("searching") else "搜索耳机")
-        self.pause.setChecked(p["media"])
-        self.pause.setEnabled(ready and not view["demo"] and p.get("ear_detection") is not False)
-        self.pause.setText("摘耳暂停 · " + ("已开启" if p["media"] else "已关闭" if self.pause.isEnabled() else "暂不可用"))
-        if self.devices != p["devices"]:
-            self.devices = p["devices"]
-            clear(self.rows)
-            for d in self.devices:
-                row = QWidget()
-                line = layout(row)
-                paired = d["kind"] == "paired"
-                state = ("已连接" if d.get("connected") else "已配对") if paired else (
-                    "附近广播" if d["kind"] == "broadcast" else "需配对")
-                name = button(d["name"].replace("&", "&&") + " · " + state, "always",
-                              lambda k=d["key"]: self.submit("ear_select", device=k), 38)
-                name.setCheckable(True)
-                name.setChecked(bool(d.get("selected")))
-                name.setEnabled((paired and d.get("audio", True)) or d["kind"] == "broadcast")
-                name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-                name.clicked.connect(lambda _, b=name, selected=bool(d.get("selected")): b.setChecked(selected))
-                line.addWidget(name, 1)
-                if paired and d.get("audio", True):
-                    line.addWidget(button("连接控制" if d.get("connected") else "连接", "link",
-                                          lambda k=d["key"]: self.submit("attach", device=k)))
-                self.rows.addWidget(row)
+        self.sync_search()
+        self.can_pause = ready and not self.demo and p.get("ear_detection") is not False
+        if p.get("ear_detection") is False:
+            ears = "耳机已关闭检测"
+        elif not ready or single or not any(v is not None for v in p["in_ear"]):
+            ears = "未获取佩戴状态"
+        else:
+            ears = "  ·  ".join(side + {True: "已入耳", False: "未入耳", None: "未知"}[val]
+                               for side, val in zip(("左耳", "右耳"), p["in_ear"]))
+        self.ear_state.setVisible(not single)
+        self.ear_details = ears
+        if self.pause:
+            if self.pause_epoch != p["epoch"] or not ready:
+                self.pause.window().close()
+            else:
+                self.pause.setChecked(p["media"])
+                self.pause.setEnabled(self.can_pause)
+                self.reading.setText(ears)
+        issues = filter(None, (p["issue"], p.get("case_hint"), p["media_issue"], audio["issue"]))
+        self.info.setText(" · ".join(dict.fromkeys(issues)))
+        self.info.setVisible(bool(self.info.text()))
 
     def edit_name(self):
         dialog, stack = self.sheet("耳机名称")
@@ -167,7 +219,7 @@ class Headphones(AirPods):
         dialog.open()
 
     def configure(self, key):
-        dialog, stack = self.sheet(self.OPTIONS[key][0])
+        dialog, stack = self.sheet("入耳检测" if key == "入耳检测" else self.OPTIONS[key][0])
         if key == "音频与路径":
             for device in self.audio["outputs"]:
                 def choose(k=device["key"]):
@@ -182,13 +234,25 @@ class Headphones(AirPods):
             settings.setEnabled(not self.demo)
             stack.addWidget(settings)
         else:
-            note(stack, "实时翻译暂不可用，未启用麦克风。" if key.startswith("实时翻译")
-                 else "长按动作暂不可用。当前服务仅支持读取状态和切换聆听模式。")
-            if key == "控制与手势" and "off" in self.p["allowed"] and not self.p["pending"]:
-                epoch = self.p["epoch"]
-                def turn_off():
-                    self.submit("mode", epoch=epoch, mode="off")
-                    dialog.accept()
-                stack.addWidget(button("关闭噪声控制", "link", turn_off))
+            self.reading = note(stack, self.ear_details)
+            line = layout()
+            line.addWidget(label("摘耳暂停", 15), 1)
+            self.pause = Toggle()
+            self.pause.setAccessibleName("摘耳暂停")
+            self.pause_epoch = self.p["epoch"]
+            self.pause.setChecked(self.p["media"])
+            self.pause.setEnabled(self.can_pause)
+            self.pause.clicked.connect(lambda _, epoch=self.pause_epoch: self.media(epoch))
+            line.addWidget(self.pause)
+            stack.addLayout(line)
+            note(stack, "仅在当前耳机会话内生效。" if self.can_pause else
+                 "需要已连接且支持入耳检测的真实耳机。")
+            dialog.finished.connect(lambda _: setattr(self, "pause", None))
+        if key == "音频与路径" and "off" in self.p["allowed"] and not self.p["pending"]:
+            epoch = self.p["epoch"]
+            def turn_off():
+                self.submit("mode", epoch=epoch, mode="off")
+                dialog.accept()
+            stack.addWidget(button("关闭噪声控制", "link", turn_off))
         stack.addWidget(button("完成", "action", dialog.accept))
         dialog.open()
