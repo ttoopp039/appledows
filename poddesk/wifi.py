@@ -1,5 +1,4 @@
 """Wi-Fi selection, validated service access, and per-scan network identities."""
-from dataclasses import dataclass
 from copy import copy
 import json
 import threading
@@ -7,16 +6,18 @@ import unicodedata
 from uuid import uuid4
 
 from . import radio
+from ._backend import Network, match_network, scan_rows
 
 
 class WifiError(ValueError):
     """Only these local, non-sensitive messages can be presented in the UI."""
 
 
-SECURITY = {"open": "开放网络", "owe": "增强开放网络", "wpa2-psk": "WPA2",
-            "wpa2/3-psk": "WPA2 / WPA3", "wpa3-sae": "WPA3",
-            "802.1x": "企业网络", "wep": "WEP / WPA"}
 PERSONAL = {"wpa2-psk", "wpa2/3-psk", "wpa3-sae"}
+
+
+def _token():
+    return uuid4().hex
 
 
 def valid_name(name):
@@ -25,30 +26,12 @@ def valid_name(name):
             and len(name.encode("utf-8")) <= 32)
 
 
-@dataclass(frozen=True)
-class Network:
-    name: str
-    security: str
-    quality: int | None
-    saved: bool = False
-    profile: str = ""
-    supported: bool = True
-    auto: bool | None = None
-    connected: bool = False
-
-    def public(self, key):
-        return dict(key=key, name=self.name, connected=self.connected, auto=self.auto, profile=self.profile or self.name, signal=self.quality, saved=self.saved,
-                    security=SECURITY.get(self.security, "其他安全类型"),
-                    password=self.security in PERSONAL, open=self.security == "open",
-                    supported=self.supported and (self.security in PERSONAL | {"open", "owe"} or self.saved))
-
-
 def check_password(net, password):
     if not isinstance(password, str) or any(c in password for c in "\0\r\n"):
         raise WifiError("密码含无效字符")
-    if not net.public("")["supported"]:
+    if not net.joinable():
         raise WifiError("暂不支持此网络的安全类型")
-    if net.security not in PERSONAL:
+    if not net.personal():
         if password:
             raise WifiError("网络安全类型已变化，请刷新")
         return
@@ -80,11 +63,10 @@ def service_networks(state):
 
 
 def match(rows, target):
-    matches = [r for r in rows if r.name == target.name and r.security == target.security
-               and r.profile == target.profile and r.saved == target.saved and r.supported]
-    if len(matches) != 1:
+    selected = match_network(rows, target)
+    if selected is None:
         raise WifiError("网络已变化，请刷新后重新选择")
-    return matches[0]
+    return selected
 
 
 class Concurrent:
@@ -273,9 +255,8 @@ class Demo:
             self.current = target.name
         elif action == "disconnect":
             self.current = None
-        from dataclasses import replace
-        return self.current, [replace(n, saved=n.name in self.profiles,
-                                      auto=self.profiles.get(n.name)) for n in self.nets] if self.power else []
+        return self.current, [n.with_profile(self.profiles.get(n.name), n.name in self.profiles)
+                              for n in self.nets] if self.power else []
 
 
 def empty():
@@ -303,13 +284,7 @@ class Session:
             self.provider = copy(provider)
 
     def _snapshot(self, current, rows, preserve, busy):
-        old = {(n.name, n.security, n.profile, n.saved): k
-               for k, n in self.rows.items()} if preserve else {}
-        self.rows = {}
-        ordered = sorted(rows, key=lambda n: (n.quality is None, -(n.quality or 0), n.name.casefold(), n.security))
-        for n in ordered:
-            identity = (n.name, n.security, n.profile, n.saved)
-            self.rows[old.pop(identity, None) or uuid4().hex] = n
+        self.rows, networks = scan_rows(rows, self.rows if preserve else None, _token)
         profiles = self.provider.profiles
         prior = {name: k for k, name in self.profiles.items()} if preserve else {}
         self.profiles = {prior.get(name) or uuid4().hex: name for name in profiles}
@@ -318,7 +293,7 @@ class Session:
         return dict(source=self.provider.label, power=self.provider.power, manage=self.provider.manage,
                     current=current, busy=busy, issue="",
                     profiles=[dict(key=k, name=name, auto=profiles[name]) for k, name in self.profiles.items()],
-                    networks=[n.public(k) for k, n in self.rows.items()])
+                    networks=networks)
 
     def start(self, action, key, password):
         if self.demo:

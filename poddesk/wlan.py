@@ -3,7 +3,6 @@ import ctypes as c
 from contextlib import contextmanager
 from xml.sax.saxutils import escape
 import re
-from dataclasses import replace
 
 from .wifi import Network, WifiError, check_password, match, valid_name
 
@@ -183,7 +182,7 @@ class Windows:
         items = entries(api, api.WlanGetAvailableNetworkList, Available, handle,
                         c.byref(self.guid), 0, None)
         current, rows = networks(items)
-        return current, [replace(n, auto=self.profiles.get(n.profile)) for n in rows]
+        return current, [n.with_profile(self.profiles.get(n.profile)) for n in rows]
 
     def _profiles(self, api, handle):
         self.flags = read_profiles(api, handle, c.byref(self.guid))

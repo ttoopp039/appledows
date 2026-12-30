@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QEvent, QTimer, QLockFile, QStandardPaths, Qt
+from PySide6.QtCore import QObject, QEvent, QTimer, QLockFile, QStandardPaths, Qt, Signal, Slot
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox
 
@@ -29,6 +29,8 @@ def arguments():
 
 
 class Desktop(QObject):
+    snapshot_ready = Signal()
+
     def __init__(self, app, args):
         super().__init__(app)
         self.app, self.args = app, args
@@ -49,9 +51,8 @@ class Desktop(QObject):
         self.case_announced = None
         self.baseline = None
         self.closing = False
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
-        self.timer.start(40)
+        self.snapshot_ready.connect(self.refresh, Qt.QueuedConnection)
+        self.runtime.on_ready = self.snapshot_ready.emit
         if not args.screenshot and QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(app.windowIcon(), self)
             self.tray.setToolTip("appledows")
@@ -86,6 +87,7 @@ class Desktop(QObject):
         self.widget.raise_()
         self.widget.activateWindow()
 
+    @Slot()
     def refresh(self):
         view = self.runtime.read()
         if view is None:
@@ -113,7 +115,7 @@ class Desktop(QObject):
 
     def capture(self):
         from frontend.preview import TASKBAR_LOGO
-        resources = [LOGO, TASKBAR_LOGO, LOGO.with_name("earbuds.svg"), LOGO.with_name("charging-case.svg")]
+        resources = [LOGO, TASKBAR_LOGO, LOGO.with_name("airpods-pro.png"), LOGO.with_name("earbuds.svg")]
         ok = bool(self.latest and self.latest["demo"] and self.widget.page == self.args.page
                   and all(not QIcon(str(path)).pixmap(64, 64).isNull() for path in resources)
                   and self.widget.grab().save(str(self.args.screenshot)))
@@ -133,7 +135,7 @@ class Desktop(QObject):
         self.app.quit()
 
     def stop(self):
-        self.timer.stop()
+        self.runtime.on_ready = None
         if self.tray:
             self.tray.hide()
         self.runtime.stop()

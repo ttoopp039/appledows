@@ -1,0 +1,15 @@
+[package]
+name = "appledows-backend"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "_backend"
+crate-type = ["cdylib"]
+
+[dependencies]
+indexmap = "2"
+pyo3 = { version = "0.27.2", features = ["extension-module", "generate-import-lib"] }
+

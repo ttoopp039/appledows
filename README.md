@@ -1,10 +1,10 @@
 # <img src="frontend/appledows.svg" width="36" alt=""> appledows
 
-Windows 桌面上的 AirPods 控制、文件投送和 Wi-Fi 管理。桌面端使用 Python 和 PySide6，蓝牙、无线服务分别由独立的 Rust 进程提供。
+Windows 桌面上的 AirPods 控制、文件投送和 Wi-Fi 管理。桌面控制器、传输状态机、AAP 与 BLE 解析、Wi-Fi 网络列表由 [Rust 后端](backend) 处理。Python 和 PySide6 负责桌面界面与系统适配，蓝牙、无线服务分别由独立的 Rust 进程提供。[构建说明和本机性能对比](docs/rust-backend.md)。
 
 **appledows 界面预览**　安装下方依赖后，双击 [frontend/预览.cmd](frontend/预览.cmd) 体验 AirDrop 文件投送与记录、AirPods 聆听模式与音量、Wi-Fi 网络选择与详情。预览独立运行，使用本地示例数据，不连接设备、发送文件或更改系统设置。
 
-**[v0.6.2 源码发布](https://github.com/ttoopp039/appledows/releases/tag/v0.6.2)**　并发模式下 Wi-Fi 增量扫描需要 0.6.1 无线服务。正式启动时若并发 Wi-Fi 已开启、空闲且没有缓存，会提前扫描一次。网络按信号排序，显示速度取决于无线后端逐条或整批返回的时间。
+**[v0.7.0 源码发布](https://github.com/ttoopp039/appledows/releases/tag/v0.7.0)**　并发模式下 Wi-Fi 增量扫描需要 0.6.1 无线服务。正式启动时若并发 Wi-Fi 已开启、空闲且没有缓存，会提前扫描一次。网络按信号排序，显示速度取决于无线后端逐条或整批返回的时间。
 
 原 PodDesk 已更名为 appledows。默认启动新版正式界面。截图来自正式程序的匿名离线演示。详见 [更新记录](CHANGELOG.md)。
 
@@ -14,13 +14,12 @@ Windows 桌面上的 AirPods 控制、文件投送和 Wi-Fi 管理。桌面端�
 
 ## 快速体验
 
-在 Windows x64 上安装 Python 3.13，打开 PowerShell 后执行以下命令。
+当前工作区需要 Windows x64、CPython 3.13 和带 Cargo 的 Rust 工具链。请使用 Rust 1.101 或兼容版本，MSVC 工具链还需要 Visual Studio C++ 生成工具和 Windows SDK。已打包程序无需安装 Rust。进入含 backend 目录的源码根目录后执行以下命令。
 
 ~~~powershell
-git clone https://github.com/ttoopp039/appledows.git
-Set-Location appledows
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+.\.venv\Scripts\python.exe build_backend.py
 .\.venv\Scripts\python.exe main.py --demo
 ~~~
 
@@ -62,7 +61,9 @@ py -3.13 -m venv .venv
 ## 测试与打包
 
 ~~~powershell
+.\.venv\Scripts\python.exe build_backend.py --test
 .\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m qa.bench_backend
 ~~~
 
 默认测试包含正式窗口、独立预览和框选工具，使用模拟设备和临时文件。两项投送引擎测试需要本机准备好引擎并设置 PODDESK_TEST_ENGINE=1。另有一项无线集成测试需要 PODDESK_TEST_WIRELESS=1，会短时广播 AirDrop 并扫描 Wi-Fi，仅适合已部署服务、使用有线网络且无线空闲的测试机。
@@ -74,13 +75,13 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe build.py
 ~~~
 
-程序输出到 dist\appledows-0.6.1\appledows\appledows.exe，并在 dist 下生成仅供本机使用的归档和校验文件。构建过程不会注册系统服务。仓库不含投送引擎、驱动、固件或用户配置。当前引擎二进制对应的确切源码版本尚未核实，不在此发布。请勿上传本机服务日志、蓝牙标识、网络记录或投送身份文件。
+打包时会先编译 Rust 扩展。程序输出到 dist\appledows-0.6.2-rust\appledows\appledows.exe，并在 dist 下生成仅供本机使用的归档和校验文件。构建过程不会注册系统服务。仓库不含投送引擎、驱动、固件或用户配置。当前引擎二进制对应的确切源码版本尚未核实，不在此发布。请勿上传本机服务日志、蓝牙标识、网络记录或投送身份文件。
 
 ## 代码与许可
 
 | 目录 | 内容 | 许可 |
 | --- | --- | --- |
-| [frontend](frontend)、[poddesk](poddesk)、main.py、build.py、[tests](tests) | 桌面应用、协议适配、构建和测试 | [GPL-3.0-only](LICENSE) |
+| [backend](backend)、[frontend](frontend)、[poddesk](poddesk)、main.py、build*.py、[tests](tests) | 桌面应用、协议适配、构建和测试 | [GPL-3.0-only](LICENSE) |
 | [bluetooth](bluetooth) | 基于 WAirPods 的蓝牙服务 | [GPL-3.0-only](bluetooth/LICENSE) |
 | [wireless](wireless) | 基于 NekoDrop 的无线服务与协议库 | [GPL-2.0-only](wireless/LICENSE) |
 

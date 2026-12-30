@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect, QLabel, QLineEdit, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QWidget,
@@ -22,7 +22,9 @@ BLUE = "#1967ce"
 INK = "#354b64"
 CHEVRON = "M9 5l7 7-7 7"
 CHECK = "M4 12l5 5L20 6"
-SPEAKER = "M3 9h4l5-4v14l-5-4H3zM15 9q3 3 0 6M18 6q6 6 0 12"
+SPEAKER_BODY = "M3 9h4l5-4v14l-5-4H3z"
+SPEAKER_LOW = SPEAKER_BODY + "M15 9q3 3 0 6"
+SPEAKER = SPEAKER_LOW + "M18 6q6 6 0 12"
 PAGE_STYLE = STYLES + """
 QFrame#group, QPushButton#row { background: #f5f7fa; border-radius: 16px; }
 QPushButton#row { padding: 0; }
@@ -94,13 +96,13 @@ class Battery(QWidget):
     def __init__(self, part, level):
         super().__init__()
         self.part = part
-        self.setFixedSize(72, 52)
+        self.setFixedSize(52, 52)
         self.reading(level)
 
-    def reading(self, level, charging=None, prefix=""):
+    def reading(self, level, charging=None):
         self.level = level
         self.charging = charging
-        self.text = prefix + ("—" if level is None else f"{level}%")
+        self.text = "—" if level is None else f"{level}%"
         state = {None: "充电状态未知", True: "充电中", False: "未充电"}[charging]
         self.setAccessibleName(f"{self.part}电量 {self.text} · {state}")
         self.setToolTip(self.accessibleName())
@@ -138,7 +140,7 @@ class ListeningModes(QWidget):
             btn = QPushButton()
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFixedHeight(80)
-            btn.setStyleSheet("QPushButton { background: transparent; padding: 0; }")
+            btn.setStyleSheet("QPushButton { background: transparent; padding: 0; border: none; outline: none; }")
             btn.setAccessibleName(name)
             self.buttons.addButton(btn, i)
             btn.setCheckable(True)
@@ -209,7 +211,13 @@ class Volume(QSlider):
         if preview:
             self.setValue(44)
         self.setFixedHeight(44)
-        self.speaker = line_icon(SPEAKER, 23, BLUE)
+        self.muted = False
+        self.speakers = [line_icon(path, 23, BLUE) for path in (SPEAKER_BODY, SPEAKER_LOW, SPEAKER)]
+
+    def set_muted(self, muted):
+        if self.muted != muted:
+            self.muted = muted
+            self.update()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -236,7 +244,8 @@ class Volume(QSlider):
             p.setBrush(QColor("#cfe4ff"))
             p.drawRoundedRect(self.rect(), 22, 22)
             p.restore()
-            p.drawPixmap(16, 10, self.speaker)
+            waves = 0 if self.muted or not self.value() else 1 if self.value() < 30 else 2
+            p.drawPixmap(16, 10, self.speakers[waves])
             if self.hasFocus():
                 p.setBrush(Qt.NoBrush)
                 p.setPen(QPen(QColor("#72a8ed"), 1.5))
@@ -268,11 +277,13 @@ class AirPods(SettingsPage):
         self.settings = {}
         devices = layout()
         devices.addStretch(1)
-        for part, path, width, level in (("耳机", "earbuds.svg", 130, 20),
-                                         ("充电盒", "charging-case.svg", 154, 88)):
+        products = QPixmap(str(Path(__file__).with_name("airpods-pro.png")))
+        for part, region, width, level in (("耳机", (177, 280, 540, 364), 134, 20),
+                                           ("充电盒", (937, 185, 730, 526), 158, 88)):
             cell = layout(vertical=True, spacing=6)
-            icon = QIcon(str(Path(__file__).with_name(path)))
-            art = glyph(icon.pixmap(QSize(width, 114), 3.0))
+            pixmap = products.copy(*region).scaledToWidth(width * 3, Qt.SmoothTransformation)
+            pixmap.setDevicePixelRatio(3)
+            art = glyph(pixmap)
             art.setFixedHeight(118)
             art.setAlignment(Qt.AlignCenter)
             cell.addWidget(art, 0, Qt.AlignCenter)

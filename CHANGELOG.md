@@ -1,5 +1,11 @@
 # appledows 更新记录
 
+## [0.7.0](https://github.com/ttoopp039/appledows/releases/tag/v0.7.0)
+
+- 更新 AirPods 控制页、耳机图片和聆听模式切换交互。
+- 桌面控制器、传输状态机、耳机协议解析和 Wi-Fi 列表处理迁移至 Rust。Python 和 PySide6 继续负责界面与系统适配。
+- 从源码运行前需执行 build_backend.py 编译扩展，详见 [构建说明](docs/rust-backend.md)。独立蓝牙和无线服务分别沿用 0.6.0 和 0.6.1。
+
 ## [0.6.2](https://github.com/ttoopp039/appledows/releases/tag/v0.6.2)
 
 - 回退已保存网络列表的确认框。点击「忘记」直接删除配置，详情页仍需确认。无线服务沿用 0.6.1。

@@ -16,6 +16,7 @@ class Runtime:
         self.thread = threading.Thread(target=self.run, name="appledows", daemon=True)
         self.lock = threading.Lock()
         self.latest = None
+        self.on_ready = None
 
     def post(self, module, gen, event):
         self.mailbox.put((module, gen, event))
@@ -30,19 +31,30 @@ class Runtime:
 
     def run(self):
         shown = -1
-        next_tick = 0
+        publish_at = 0
+        due = self.model.next_deadline()
         try:
             while True:
                 now = time.monotonic()
-                if now >= next_tick:
+                if due is not None and now >= due:
                     self.model.tick()
-                    if shown != self.model.revision:
-                        with self.lock:
-                            self.latest = self.model.view()
-                        shown = self.model.revision
-                    next_tick = now + 0.04
+                    due = self.model.next_deadline()
+                if shown != self.model.revision and now >= publish_at:
+                    view = self.model.view()
+                    with self.lock:
+                        notify = self.latest is None
+                        self.latest = view
+                    shown = self.model.revision
+                    publish_at = now + 0.04
+                    callback = self.on_ready
+                    if notify and callback:
+                        callback()
+                wake = due
+                if shown != self.model.revision:
+                    wake = publish_at if due is None else min(publish_at, due)
                 try:
-                    item = self.mailbox.get(timeout=max(0, next_tick - time.monotonic()))
+                    timeout = None if wake is None else max(0, wake - time.monotonic())
+                    item = self.mailbox.get(timeout=timeout)
                 except queue.Empty:
                     continue
                 if item is None:
@@ -59,6 +71,9 @@ class Runtime:
                 finally:
                     # Do not retain a submitted Wi-Fi password while the mailbox is idle.
                     item = event = None
+                # A burst must not postpone a scheduled media sample or timeout.
+                deadline = self.model.next_deadline()
+                due = deadline if due is None or deadline is None else min(due, deadline)
         finally:
             self.model.close()
 

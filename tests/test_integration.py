@@ -167,9 +167,10 @@ def test_threaded_runtime_roundtrip_and_recovery(app, tmp_path):
         w.navigate("pods")
         wait_for(lambda: w.pods.volume.value() == 44 and w.pods.volume.isEnabled())
         w.pods.modes.buttons.button(0).click()
+        assert w.pods.modes.buttons.checkedId() == 0
         wait_for(lambda: w.pods.p.get("pending") == "transparency")
-        assert w.pods.modes.buttons.checkedId() == 2
-        wait_for(lambda: w.pods.modes.buttons.checkedId() == 0)
+        assert w.pods.modes.buttons.checkedId() == 0
+        wait_for(lambda: w.pods.p["reported"] == "transparency" and not w.pods.p["pending"])
         w.pods.volume.setValue(32)
         wait_for(lambda: w.state["audio"]["volume"] == 32)
         w.navigate("wifi")
@@ -231,6 +232,50 @@ def test_normal_start_tray_restore_and_exit(app, tmp_path, monkeypatch):
     warmup.assert_called_once_with()
     warmup.return_value.set.assert_called_once_with()
     assert not desktop.runtime.thread.is_alive()
+
+
+def test_mode_accepts_latest_click_before_ack(app, model):
+    calls = []
+    w = MainWindow(calls.append)
+    view = model.view()
+    pods = dict(view["pods"], link="ready", source="aap", epoch="session",
+                reported="anc", allowed=["anc", "transparency", "adaptive"])
+    w.render(view | {"pods": pods})
+    group = w.pods.modes.buttons
+    group.button(0).click()
+    group.button(1).click()
+    assert group.checkedId() == 1
+    w.render(view | {"pods": dict(pods, pending="transparency", allowed=[])})
+    group.button(2).click()
+    assert group.checkedId() == 2
+    assert [c["mode"] for c in calls if c["op"] == "mode"] == ["transparency"]
+    result = view | {"pods": dict(pods, reported="transparency")}
+    w.render(result)
+    w.render(result)
+    assert group.checkedId() == 2
+    assert [c["mode"] for c in calls if c["op"] == "mode"] == ["transparency", "anc"]
+    w.close()
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_mode_rolls_back_on_failure(app, model, pending):
+    calls = []
+    w = MainWindow(calls.append)
+    view = model.view()
+    pods = dict(view["pods"], link="ready", source="aap", epoch="session",
+                reported="anc", allowed=["anc", "transparency"])
+    w.render(view | {"pods": pods})
+    group = w.pods.modes.buttons
+    group.button(0).click()
+    assert calls[-1]["mode"] == "transparency"
+    w.render(view | {"pods": pods})
+    assert group.checkedId() == 0
+    if pending:
+        w.render(view | {"pods": dict(pods, pending="transparency", allowed=[])})
+        assert group.checkedId() == 0
+    w.render(view | {"pods": dict(pods, issue="发送失败")})
+    assert group.checkedId() == 2 and group.button(0).isEnabled()
+    w.close()
 
 
 def test_paired_reconnect_unknown_and_stale(app, model):

@@ -9,7 +9,7 @@ from poddesk import __version__
 from poddesk.engine import ENGINE, verified
 
 ROOT = Path(__file__).resolve().parent
-DIST = ROOT / "dist" / f"appledows-{__version__}"
+DIST = ROOT / "dist" / f"appledows-{__version__}-rust"
 os.chdir(ROOT)
 ICON = ROOT / "build" / "appledows-app.ico"
 ICON.parent.mkdir(exist_ok=True)
@@ -75,6 +75,7 @@ def make_icon():
 def notices(root):
     folder = root / "notices"
     folder.mkdir(exist_ok=True)
+    shutil.copytree(ROOT / "build/backend-notices", folder / "backend")
     for dist in metadata.distributions():
         name = dist.name.lower()
         if name in ("shiboken6", "pyside6-essentials", "psutil", "pyinstaller") or name.startswith("winrt"):
@@ -127,12 +128,15 @@ if __name__ == "__main__":
     prepare_engine()
     if sys.argv[1:] == ["--prepare-engine"]:
         raise SystemExit(0)
+    from build_backend import build_backend
+    build_backend(notices=ROOT / "build/backend-notices")
     make_icon()
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
                     "--distpath", str(DIST),
                     "--name", "appledows", "--icon", str(ICON), "--noupx",
                     "--version-file", str(ICON.with_suffix(".txt")),
-                    "--add-data", "frontend/*.svg;frontend", "--hidden-import", "PySide6.QtSvg",
+                    "--add-data", "frontend/*.svg;frontend", "--add-data", "frontend/airpods-pro.png;frontend",
+                    "--hidden-import", "PySide6.QtSvg",
                     "--collect-all", "winrt", "--exclude-module", "pytest", "main.py"], check=True)
     root = DIST / "appledows"
     target = root / "transfer"

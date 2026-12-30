@@ -35,7 +35,15 @@ class Headphones(AirPods):
         self.playback.setSingleShot(True)
         self.playback.timeout.connect(self.volume_changed)
         self.volume.valueChanged.connect(self.queue_volume)
+        self.mode_title.hide()
         self.modes.buttons.idClicked.connect(self.choose)
+        self.mode_request = QTimer(self)
+        self.mode_request.setSingleShot(True)
+        self.mode_request.timeout.connect(self.sync_modes)
+        self.queued_mode = None
+        self.sent_mode = None
+        self.radio_on = False
+        self.mode_choices = ()
         self.info = note(self.detail_stack, "")
         self.info.setContentsMargins(10, 8, 10, 0)
         self.search = self.finder.scan
@@ -119,13 +127,40 @@ class Headphones(AirPods):
             self.submit("media", epoch=epoch, enabled=not self.p["media"])
 
     def choose(self, index):
-        self.select_reported()
-        self.submit("mode", epoch=self.p["epoch"], mode=MODES[index])
+        mode = MODES[index]
+        if self.mode_request.isActive() or self.p["pending"]:
+            active = self.p["pending"] or self.sent_mode
+            self.queued_mode = None if mode == active else mode
+            return
+        if mode == self.p["reported"]:
+            return
+        # Bridge the gap before the worker publishes its pending mode.
+        self.sent_mode = mode
+        self.mode_request.start(5500)
+        self.submit("mode", epoch=self.p["epoch"], mode=mode)
 
-    def select_reported(self):
+    def sync_modes(self):
+        p = self.p
         group = self.modes.buttons
-        mode = self.p.get("reported")
-        if mode in MODES and self.p["link"] == "ready":
+        waiting = self.mode_request.isActive()
+        ready = p["link"] == "ready" and p["source"] in ("demo", "aap") and bool(p["epoch"])
+        # The service hides its choices while a write is outstanding.
+        if not ready or not p["pending"]:
+            self.mode_choices = tuple(p["allowed"]) if ready else ()
+        for i, name in enumerate(MODES):
+            btn = group.button(i)
+            available = ready and name in self.mode_choices
+            btn.setEnabled(available)
+            btn.setToolTip("" if available or p["pending"] else "当前设备或会话不支持")
+        if waiting or (p["pending"] and self.queued_mode):
+            return
+        if self.queued_mode:
+            target, self.queued_mode = self.queued_mode, None
+            if target in self.mode_choices and target != p["reported"]:
+                self.choose(MODES.index(target))
+                return
+        mode = p["pending"] if p["pending"] in MODES else p["reported"]
+        if mode in MODES and p["link"] == "ready":
             group.button(MODES.index(mode)).setChecked(True)
         elif group.checkedButton():
             group.setExclusive(False)
@@ -141,11 +176,19 @@ class Headphones(AirPods):
 
     def sync(self, view):
         p, audio = view["pods"], view["audio"]
+        radio_stopped = self.radio_on and not view["radios"]["ear"]["enabled"]
         self.radio_on = view["radios"]["ear"]["enabled"]
         if not self.radio_on or p["devices"]:
             self.search_complete = False
         elif self.p.get("searching") and not p.get("searching"):
             self.search_complete = True
+        if p["epoch"] != self.p.get("epoch") or p["link"] != "ready" or radio_stopped:
+            self.queued_mode = None
+            self.mode_choices = ()
+            self.mode_request.stop()
+        if self.mode_request.isActive() and (p["pending"] or
+                any(p[k] != self.p[k] for k in ("epoch", "reported", "issue"))):
+            self.mode_request.stop()
         self.p, self.audio = p, audio
         self.demo = view["demo"]
         if self.selected_output != audio["current"]:
@@ -157,6 +200,7 @@ class Headphones(AirPods):
         self.audio_title.setToolTip(output or audio["issue"])
         self.volume.setToolTip(output or audio["issue"])
         self.volume.setEnabled(audio["volume"] is not None)
+        self.volume.set_muted(bool(audio.get("muted")))
         if not self.playback.isActive() and not self.volume.isSliderDown():
             with QSignalBlocker(self.volume):
                 self.volume.setValue(audio["volume"] or 0)
@@ -170,25 +214,12 @@ class Headphones(AirPods):
             "disconnected", "stale", "unavailable", "waiting", "paired") else {}
         single = "headphone" in cells or "Max" in p["model"]
         self.cells["右耳"].setVisible(not single)
-        for part, key, prefix in (("左耳", "headphone" if single else "left", "" if single else "左 "),
-                                  ("右耳", "right", "右 "), ("充电盒", "case", "")):
+        for part, key in (("左耳", "headphone" if single else "left"),
+                          ("右耳", "right"), ("充电盒", "case")):
             cell = cells.get(key, {})
             self.cells[part].part = "耳机" if single and part == "左耳" else part
-            self.cells[part].reading(cell.get("pct"), cell.get("charging"), prefix)
-        self.select_reported()
-        for i, mode in enumerate(MODES):
-            btn = self.modes.buttons.button(i)
-            available = ready and mode in p["allowed"]
-            btn.setEnabled(available and not p["pending"])
-            btn.setToolTip("" if available else "当前设备或会话不支持")
-        state = LINK[p["link"]]
-        if p["pending"]:
-            state = "等待耳机确认"
-        elif ready and not p["reported"]:
-            state = "模式未确认"
-        elif ready and p["reported"] == "off":
-            state = "已关闭"
-        self.mode_title.setText("聆听模式 · " + state)
+            self.cells[part].reading(cell.get("pct"), cell.get("charging"))
+        self.sync_modes()
         self.sync_search()
         self.can_pause = ready and not self.demo and p.get("ear_detection") is not False
         if p.get("ear_detection") is False:
