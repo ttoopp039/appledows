@@ -1,5 +1,10 @@
 # appledows 更新记录
 
+## [0.7.1](https://github.com/ttoopp039/appledows/releases/tag/v0.7.1)
+
+- 更新 AirPods 耳机和充电盒图片，搜索气泡按原图比例显示耳机。
+- 调整左右耳与充电盒电量标识，增加低电量颜色过渡。Rust 后端及独立服务保持不变。
+
 ## [0.7.0](https://github.com/ttoopp039/appledows/releases/tag/v0.7.0)
 
 - 更新 AirPods 控制页、耳机图片和聆听模式切换交互。

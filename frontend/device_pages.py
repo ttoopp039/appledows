@@ -1,20 +1,19 @@
 """Local-only AirPods and Wi-Fi settings for the appledows desktop preview."""
-from pathlib import Path
 
 from PySide6.QtCore import (
     QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect, QLabel, QLineEdit, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QWidget,
 )
 
 if __package__:
-    from .discovery import Finder
+    from .discovery import Finder, product_image
     from .airdrop import STYLES, Toggle, button, graphic, label, layout, line_icon, motion_enabled, typeface
 else:
-    from discovery import Finder
+    from discovery import Finder, product_image
     from airdrop import STYLES, Toggle, button, graphic, label, layout, line_icon, motion_enabled, typeface
 
 
@@ -96,10 +95,33 @@ class Battery(QWidget):
     def __init__(self, part, level):
         super().__init__()
         self.part = part
-        self.setFixedSize(52, 52)
+        self.setFixedSize(76, 62)
+        self.fade = QVariantAnimation(self)
+        self.fade.setDuration(300)
+        self.fade.setEasingCurve(QEasingCurve.InOutSine)
+        self.fade.setStartValue(0.)
+        self.fade.setEndValue(1.)
+        self.fade.valueChanged.connect(self.blend)
+        self.target = None
         self.reading(level)
 
+    def blend(self, t):
+        self.colors = [QColor(*(round(a + (b-a)*t) for a, b in zip(start.getRgb(), end.getRgb())))
+                       for start, end in zip(self.origin, self.target)]
+        self.update()
+
     def reading(self, level, charging=None):
+        low = level is not None and level <= 20
+        target = [QColor("#30c759" if charging else "#e65b54" if low else "#287def"),
+                  QColor("#c6efd1" if charging else "#e5e5ea")]
+        if target != self.target:
+            self.fade.stop()
+            self.target = target
+            if self.isVisible() and motion_enabled():
+                self.origin = self.colors
+                self.fade.start()
+            else:
+                self.colors = target
         self.level = level
         self.charging = charging
         self.text = "—" if level is None else f"{level}%"
@@ -111,16 +133,36 @@ class Battery(QWidget):
     def paintEvent(self, event):
         with QPainter(self) as p:
             p.setRenderHint(QPainter.Antialiasing)
-            circle = QRectF(self.width() / 2 - 13, 2, 26, 26)
-            p.setPen(QPen(QColor("#b5ebcb" if self.charging else "#e5ebf3"), 3))
+            circle = QRectF(self.width() / 2 - 16, 2, 32, 32)
+            p.setPen(QPen(self.colors[1], 3.2))
             p.drawEllipse(circle)
-            low = self.level is not None and self.level <= 20
-            color = "#16b65e" if self.charging else "#e65b54" if low else "#287def"
-            p.setPen(QPen(QColor(color), 3, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(self.colors[0], 3.2, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(circle, 90*16, -round((self.level or 0) * 3.6 * 16))
-            p.setPen(QColor("#53647b"))
-            p.setFont(typeface(14, QFont.Medium))
-            p.drawText(QRectF(0, 30, self.width(), 22), Qt.AlignCenter, self.text)
+            gray = QColor("#86868b")
+            side = {"左耳": "L", "右耳": "R"}.get(self.part)
+            badge = 14 if side else 19 if self.part == "充电盒" else 0
+            font = typeface(17)
+            p.setFont(font)
+            width = p.fontMetrics().horizontalAdvance(self.text)
+            offset = badge + 5 if badge else 0
+            p.translate((self.width() - width - offset) / 2, 50)
+            p.setPen(gray)
+            p.drawText(QRectF(offset, -12, width, 24), Qt.AlignCenter, self.text)
+            p.setPen(Qt.NoPen)
+            if side:
+                p.setBrush(gray)
+                p.drawEllipse(QRectF(0, -7, 14, 14))
+                p.setFont(typeface(9, QFont.Bold))
+                p.setPen(Qt.white)
+                p.drawText(QRectF(0, -7, 14, 14), Qt.AlignCenter, side)
+            elif badge:
+                p.setBrush(QColor("#e9e9ed"))
+                p.drawRoundedRect(QRectF(0, -9.5, 19, 19), 5, 5)
+                p.setBrush(Qt.black)
+                p.drawRoundedRect(QRectF(2.5, -5.5, 14, 11), 3.5, 3.5)
+                p.setBrush(QColor("#e9e9ed"))
+                p.drawRect(QRectF(2.5, -2, 14, 1))
+                p.drawRoundedRect(QRectF(6.5, -2.4, 6, 1.8), .9, .9)
 
 
 class ListeningModes(QWidget):
@@ -277,13 +319,9 @@ class AirPods(SettingsPage):
         self.settings = {}
         devices = layout()
         devices.addStretch(1)
-        products = QPixmap(str(Path(__file__).with_name("airpods-pro.png")))
-        for part, region, width, level in (("耳机", (177, 280, 540, 364), 134, 20),
-                                           ("充电盒", (937, 185, 730, 526), 158, 88)):
+        for part, width, level in (("耳机", 160, 20), ("充电盒", 156, 88)):
             cell = layout(vertical=True, spacing=6)
-            pixmap = products.copy(*region).scaledToWidth(width * 3, Qt.SmoothTransformation)
-            pixmap.setDevicePixelRatio(3)
-            art = glyph(pixmap)
+            art = glyph(product_image(width, case=part == "充电盒"))
             art.setFixedHeight(118)
             art.setAlignment(Qt.AlignCenter)
             cell.addWidget(art, 0, Qt.AlignCenter)

@@ -115,7 +115,7 @@ class Desktop(QObject):
 
     def capture(self):
         from frontend.preview import TASKBAR_LOGO
-        resources = [LOGO, TASKBAR_LOGO, LOGO.with_name("airpods-pro.png"), LOGO.with_name("earbuds.svg")]
+        resources = [LOGO, TASKBAR_LOGO, LOGO.with_name("airpods-pro.png")]
         ok = bool(self.latest and self.latest["demo"] and self.widget.page == self.args.page
                   and all(not QIcon(str(path)).pixmap(64, 64).isNull() for path in resources)
                   and self.widget.grab().save(str(self.args.screenshot)))

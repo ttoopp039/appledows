@@ -2,13 +2,21 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QGraphicsOpacityEffect, QWidget
 
 if __package__:
     from .airdrop import BubbleButton, BubbleBurst, button, label, layout, line_icon, motion_enabled, typeface
 else:
     from airdrop import BubbleButton, BubbleBurst, button, label, layout, line_icon, motion_enabled, typeface
+
+
+def product_image(width, *, case=False):
+    products = QPixmap(str(Path(__file__).with_name("airpods-pro.png")))
+    region = (880, 144, 808, 602) if case else (88, 254, 698, 400)
+    image = products.copy(*region).scaledToWidth(width * 3, Qt.SmoothTransformation)
+    image.setDevicePixelRatio(3)
+    return image
 
 
 class EarBubble(BubbleButton):
@@ -20,7 +28,7 @@ class EarBubble(BubbleButton):
         policy = self.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.setSizePolicy(policy)
-        self.image = QIcon(str(Path(__file__).with_name("earbuds.svg"))).pixmap(QSize(140, 100), 3.)
+        self.image = product_image(140)
         self.headset = line_icon("M4 15v-3a8 8 0 0 1 16 0v3M4 13h3v8H5q-2 0-2-2v-4q0-2 1-2"
                                  "M20 13h-3v8h2q2 0 2-2v-4q0-2-1-2", 38, "#3c679c")
         self.headband = False
@@ -83,7 +91,7 @@ class EarBubble(BubbleButton):
                 p.drawPixmap(-19, -19, self.headset)
             else:
                 w = round(radius * 1.48)
-                h = round(w * .69)
+                h = round(w * self.image.height() / max(1, self.image.width()))
                 p.drawPixmap(QRect(-w//2, -h//2, w, h), self.image)
             p.restore()
             if not self.hero:
