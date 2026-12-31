@@ -1,5 +1,11 @@
 # appledows 更新记录
 
+## [0.8.0](https://github.com/ttoopp039/appledows/releases/tag/v0.8.0)
+
+- AirPods 控制页接入实验性音频流转，配套 PodDeskBluetooth 0.7.5。切换与自动暂停效果受设备、固件和播放器影响。
+- Rust 后端增加音频归属和播放状态判断，更新蓝牙服务及 Windows 媒体适配。
+- Wi-Fi 已保存网络改为页内管理，可调整自动加入或忘记网络。
+
 ## [0.7.1](https://github.com/ttoopp039/appledows/releases/tag/v0.7.1)
 
 - 更新 AirPods 耳机和充电盒图片，搜索气泡按原图比例显示耳机。

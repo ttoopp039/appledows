@@ -13,3 +13,4 @@ crate-type = ["cdylib"]
 indexmap = "2"
 pyo3 = { version = "0.27.2", features = ["extension-module", "generate-import-lib"] }
 
+wair-ipc = { path = "../bluetooth/crates/wair-ipc" }

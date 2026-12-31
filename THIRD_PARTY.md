@@ -10,3 +10,14 @@ appledows 0.6.0 的原创桌面端（含 frontend 界面与工具）、构建脚
 - 桌面 Rust 扩展使用 [PyO3](https://pyo3.rs/) 和 [indexmap](https://github.com/indexmap-rs/indexmap)，两者均提供 MIT 或 Apache-2.0 许可。完整版本与传递依赖见 backend/Cargo.lock，打包时将目标平台的依赖许可复制到 notices/backend。
 
 进程隔离主要解决升级、依赖和故障隔离问题。对外再分发前仍须审查组件是否形成派生组合、相应源码提供方式、第三方许可与商标、Qt 运行库及插件的完整声明。本记录不作分发许可保证。
+
+## AirPods 智能流转实验
+
+核对时间 2026-12-30。按公开协议字段和场景独立实现 Rust / Python，未引入以下项目的源文件、二进制、驱动或图片。桌面与蓝牙改动继续采用 GPL-3.0-only。以下版本固定到调研时默认分支的提交。
+
+| 来源与许可 | 对照内容与取舍 |
+| --- | --- |
+| [PodPC](https://github.com/jallkay/PodPC/tree/95bcb7509ac7d15ffa12cbc33e8cbf2f492c9738) · [MIT](https://github.com/jallkay/PodPC/blob/95bcb7509ac7d15ffa12cbc33e8cbf2f492c9738/LICENSE) · Copyright (c) 2026 jallkay and PodPC contributors | Aap.cs、AppAap.cs、PodPC.cs、Audio.cs、hci/SdpDid.cs、hci/L2capMitm.cs、SelfTest.cs。参考每条链路的 SDP Device ID、KS 音频连接、归属、多设备释放和 QuietTick 对已打开的手机播放器的空闲通知。[问题 #2](https://github.com/jallkay/PodPC/issues/2) 的两连接解释仍是假设。此处只处理完整单记录，未记录对端历史。 |
+| [BikPods](https://github.com/Dr0Rick/BikPods/tree/42aece721d7b6da0f9e2d8567b64632968ee3f2d) · [GPL-3.0](https://github.com/Dr0Rick/BikPods/blob/42aece721d7b6da0f9e2d8567b64632968ee3f2d/LICENSE) · Dr0Rick 与 WPods 贡献者 | SmartRouting、AutoSwitchPolicy、AutoSwitchTracker、TrayApp.AutoSwitch、HciProxy.Identity 和相关测试。核对地址字节序、音源位、OPACK 字段、安静期和反抢。这里拒绝截断报告，未接管 Windows 的 AVDTP SUSPEND。 |
+| [AirBridge](https://github.com/Techpotato1/AirBridge/tree/a5423f82c378e0a66daad6c0ff387f3a65108058) · [MIT](https://github.com/Techpotato1/AirBridge/blob/a5423f82c378e0a66daad6c0ff387f3a65108058/LICENSE) · Copyright (c) 2026 Techpotato1 | app/src 下 aap、routing、audio、transport。参考事件和时序、休眠设备过滤、媒体类别及 emit_release 中先通知媒体空闲和附近分数再让出归属的顺序。未使用其驱动、全局身份修改与自动反切策略。 |
+| [LibrePods](https://github.com/librepods-org/librepods/tree/89356c08cea3db0b6b54792d9329d09a87cc85fa) · [GPL-3.0](https://github.com/librepods-org/librepods/blob/89356c08cea3db0b6b54792d9329d09a87cc85fa/LICENSE) · Copyright (C) 2025 LibrePods contributors | Android AACPManager.kt 和 AirPodsService.kt 的连接列表、音源、归属回调、对端请求。未移入 Android 依赖或依赖苹果端软件。 |

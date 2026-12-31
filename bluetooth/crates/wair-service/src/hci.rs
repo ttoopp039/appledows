@@ -3,3 +3,4 @@
 pub mod avdtp;
 pub mod proxy;
 pub mod voice;
+mod did;

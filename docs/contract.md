@@ -66,3 +66,15 @@ poddesk.drop.Drop(protocol:str,folder:str,emit:Callable[[dict],None]) 每协议�
 - created 为任务建立的 Unix 时间。发送路径来自本地验证文件，接收路径只取 stored 回执里可在收件目录内核验的文件，无法核验时仅打开收件夹。仅保存终态，保留最近 100 个任务。演示不写历史。
 - audio(action="read"|"volume"|"output",key?:str,value?:int) 操作 Windows 播放设备，key 是当前会话的不透明标识，音量范围 0 到 100，写入前重新核对输出。sound_settings 打开系统声音设置。控制器仅使用 reported 显示已确认模式。
 - Wi-Fi 的 status 仅读取状态，scan 主动扫描并重新签发选择键。power 和 auto 使用 enabled 布尔值。auto 和 forget 使用 profiles 的 key。NETWORK 增加 profile 与 auto。manage 为假时禁止提交保存管理和开关操作。Windows 使用 WLAN API，服务并发模式通过 stationEnabled 确认开关。连接命令的密码不会进入快照或本地历史。
+
+## AirPods 智能流转实验（蓝牙服务 0.7.x）
+
+全量快照增加 `pods.smart_switch`。使用现有 `dispatch` 发送 `{"op":"smart_switch","action":"configure|claim|release|disconnect|prepare_dual","device":DEVICE.key,"epoch":PODS.epoch}`，五选一。仅 configure 附带 settings 对象。查询直接读当前快照。仅真实已配对、选中的 ready 会话可开启。断线可用最新空 epoch 关闭。配置仅当前耳机模块内有效，关闭重置，服务不持久化。旧服务和演示不发送流转命令。代次、设备键、会话和设置均会复核。
+
+测试版 5 保持操作和设置不变。`return_status` 为 released 时，本次请求后已收到新的对端归属报告。实际音源另看 `current_audio_source`。`route_history` 是最多 24 条脱敏状态变化组成的字符串数组，断开、换代或关闭实验时清空，界面只在用户点击时复制。0.7.1 候选服务增加 `ordered_idle_release`，0.7.0 使用原让出操作。
+
+测试版 4 新增 prepare_dual。仅在用户明确点击断开并重连按钮时发出一次。通过 lease_ready、preparing_dual、pods.connecting、did_applied、last_link_did 和 connected_devices 分开判断临时授权、重连进度、兼容处理和实际连接数量。
+
+测试版 2 起可单独发送 configure 的 `settings={"pause_other":true}` 开启新播放优先，前提是已启用智能流转。读取 `pause_status` 和 `peer_streaming`。对端停止音频流不代表播放器已暂停。测试版 3 增加 `return_status`，区分电脑停止播放后的让出请求和已确认让出。
+
+[完整字段、默认值、调用代码和错误处理](SMART_SWITCH.md) · [实机验收与回退](SMART_SWITCH_VALIDATION.md)。前端不得把控制通道 ready、归属已确认、端点就绪或实听成功合并为一个结果。

@@ -8,6 +8,7 @@ import threading
 import time
 
 from . import windows
+from .routing import Routing
 from .protocol import HANDSHAKE, FEATURES, SUBSCRIBE, MODE, PRODUCT, Nearby, Session, snapshot, token
 
 
@@ -27,6 +28,7 @@ class Channel:
     def __init__(self, pipe, product, name, now):
         self.pipe = pipe
         self.session = Session(product, name, now)
+        self.sequence = 0
         self.phase = "open"
         self.deadline = now + 15
 
@@ -43,6 +45,9 @@ class Channel:
             msg = self.pipe.read()
             if msg is None:
                 return True
+            self.sequence += 1
+            if bytes(msg) == bytes([1, 0x8f, 4, 0, 0]):  # ENDED / ERROR_DEVICE_NOT_CONNECTED
+                raise windows.LinkLost("Windows 蓝牙连接已断开")
             if not msg or msg[0] == 1:
                 raise ValueError("耳机通道已关闭，请重新连接")
             if self.phase == "open":
@@ -56,6 +61,8 @@ class Channel:
                                       121: "耳机控制连接超时"}.get(error, "无法打开耳机控制通道"))
                 self.pipe.write(HANDSHAKE)
                 self.phase, self.deadline = "handshake", now + 10
+            elif msg[0] in (3, 0xf4, 0xf6, 0xf7):
+                self.session.service_event(bytes(msg))
             elif msg[0] == 0 and len(msg) > 1:
                 if self.phase == "handshake":
                     self.phase, self.deadline = "settling", now + 0.1
@@ -79,6 +86,7 @@ class Ear:
         self.emit = emit
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._work, name="appledows-ear", daemon=True)
+        self._routing = Routing()
         self._commands = Queue(maxsize=16)
         self._observations = Queue(maxsize=128)
         self._nearby = Nearby()
@@ -146,6 +154,9 @@ class Ear:
 
     def attach(self, device: str):
         self._enqueue("attach", device)
+
+    def smart(self, device, epoch, action, settings):
+        self._enqueue("smart", device, epoch, action, settings)
 
     def set_mode(self, epoch: str, mode: str):
         if mode not in MODE.values():
@@ -220,6 +231,8 @@ class Ear:
 
     def _disconnect(self, warning=""):
         if self._channel:
+            if self._routing.waiting != "disconnect" and not self._routing.verify_at and not self._routing.wake:
+                self._routing.reset()
             try:
                 self._channel.pipe.close()
             except OSError:
@@ -233,6 +246,8 @@ class Ear:
         try:
             devices = windows.devices()
         except OSError:
+            if self._routing.address is not None:
+                self._routing.close("inventory_failed")
             self._inventory_issue = "无法刷新已配对设备，请检查系统蓝牙"
             if self._channel:
                 self._disconnect("暂时无法验证耳机连接")
@@ -242,21 +257,32 @@ class Ear:
                        for addr, device in devices.items()}
         for addr in devices:
             self._found.pop(addr, None)
+        if self._routing.address is not None:
+            if self._service != self._routing.endpoint or self._external is not None:
+                self._routing.close("service_changed")
+            elif self._routing.address not in devices or devices[self._routing.address].product not in PRODUCT:
+                self._routing.close("device_changed")
         if self._selected not in self._pairs:
             self._pinned = False
             self._selected = None
             self._connecting = None
         if self._channel:
+            if self._address in devices and not devices[self._address].connected:
+                self._routing.link_lost(self._channel, time.monotonic())
             if (not self._service or self._address not in devices or not devices[self._address].connected
                     or devices[self._address].product is None):
                 self._disconnect("耳机服务或蓝牙链路已断开")
             elif self._external is not None:
                 self._disconnect("检测到其他耳机控制端，已释放当前会话")
 
-    def _select(self, key, connect=False):
+    def _select(self, key, connect=False, *, required_lease=None):
         if self._connecting:
             raise ValueError("正在连接，请稍候")
         self._refresh()
+        if required_lease is not None and (self._stop.is_set() or self._routing.lease is not required_lease
+                or not self._routing.leased or self._routing.address != self._selected
+                or self._pairs[self._selected][0] != key):
+            raise ValueError("双连接准备已取消，设备或服务已变化")
         if self._inventory_issue:
             raise ValueError(self._inventory_issue)
         if self._external is not None:
@@ -264,11 +290,14 @@ class Ear:
         if not connect and any(d["key"] == key for d in self._nearby.devices(time.monotonic())):
             self._disconnect()
             self._pinned = False
+            self._routing.close()
             self._selected, self._preview = None, key
             return
         for address, (handle, device) in self._pairs.items():
             if key != handle or not device.audio:
                 continue
+            if address != self._routing.address:
+                self._routing.close()
             if self._channel and address != self._address:
                 self._disconnect()
             self._pinned = True
@@ -419,6 +448,7 @@ class Ear:
             if nearby["case_event"]:
                 view["case_event"] = nearby["case_event"]
                 view["case_hint"] = f'附近的 {nearby["name"]} 已开盒 · 设备归属未核实'
+        view["smart_switch"] = self._routing.view(self._channel, now)
         view.update(devices=rows, searching=self._inquiry is not None,
                     connecting=bool(self._connecting),
                     search_issue=self._inventory_issue or self._search_issue or self._scan_issue)
@@ -440,6 +470,20 @@ class Ear:
                 self._search_issue = ""
                 self._found.clear()
                 self._inquiry = _background(windows.devices, True)
+        elif cmd[0] == "smart":
+            _, key, epoch, action, settings = cmd
+            pair = self._pairs.get(self._selected)
+            if not pair or pair[0] != key or pair[1].product not in PRODUCT:
+                raise ValueError("流转设备已失效")
+            if (self._channel.session.epoch if self._channel else "") != epoch:
+                raise ValueError("流转会话已变更")
+            try:
+                self._routing.configure(self._selected, self._channel, epoch, action, settings, time.monotonic())
+            except OSError:
+                self._routing.close("lease_failed")
+                return
+            if self._routing.address is not None:
+                self._pinned = True
         elif cmd[0] in ("attach", "select"):
             self._select(cmd[1], cmd[0] == "attach")
         elif self._channel is None:
@@ -449,11 +493,17 @@ class Ear:
 
     def _work(self):
         refresh_at = 0
+        last_loop = None
         try:
             if self._standby:
                 self._wait_for_airpods()
             while not self._stop.is_set():
                 now = time.monotonic()
+                if last_loop is not None and now - last_loop > 8 and self._routing.address is not None:
+                    self._routing.reset()
+                    self._disconnect()
+                    self._auto_attempts = self._retry_at = refresh_at = 0
+                last_loop = now
                 self._watch(now)
                 if self._stop.is_set():
                     break
@@ -471,8 +521,7 @@ class Ear:
                     self._poll(now)
                     if refreshed and self._commands.empty():
                         self._follow(now)
-                    if self._channel:
-                        self._channel.pump(time.monotonic())
+                    drained = not self._channel or self._channel.pump(time.monotonic())
                     try:
                         cmd = self._commands.get_nowait()
                     except Empty:
@@ -482,8 +531,19 @@ class Ear:
                             self._act(cmd)
                         except ValueError as exc:
                             self._warning = str(exc)
+                    if drained and self._routing.address is not None and not self._stop.is_set():
+                        try:
+                            pair = self._pairs.get(self._routing.address)
+                            reconnect = self._routing.tick(
+                                self._channel, bool(pair and pair[1].connected), time.monotonic())
+                            if reconnect and pair and self._routing.lease is not None:
+                                self._select(pair[0], True, required_lease=self._routing.lease)
+                        except (OSError, RuntimeError, ValueError):
+                            self._routing.close("service_unavailable")
                     self._publish(time.monotonic())
                 except (OSError, ValueError) as exc:
+                    if isinstance(exc, windows.LinkLost) and self._channel:
+                        self._routing.link_lost(self._channel, time.monotonic())
                     self._disconnect(str(exc) if isinstance(exc, ValueError) else "耳机通道不可用，请检查服务和连接")
                     self._publish(time.monotonic())
                 self._stop.wait(0.04 if self._channel else 0.15)
@@ -491,6 +551,7 @@ class Ear:
             self.emit({"event": "pods", "pods": snapshot(link="unavailable", issue="耳机模块异常，请重新启用")})
             self.emit({"event": "stopped", "detail": "耳机模块异常，请重新启用"})
         finally:
+            self._routing.close()
             self._disconnect()
             if self._ble:
                 self._ble.close()

@@ -83,3 +83,4 @@ pub(crate) fn i64_at(b: &[u8], i: usize) -> i64 { i64::from_le_bytes(b[i..i + 8]
 
 /// Formats a Bluetooth address as the settings and logs write it: 12 uppercase hex digits.
 pub fn format_address(address: u64) -> String { format!("{address:012X}") }
+pub mod routing;

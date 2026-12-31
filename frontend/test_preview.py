@@ -554,21 +554,21 @@ def test_airpods_mode_name_volume_and_settings(window):
     QTest.keyClick(page.volume, Qt.Key_Right)
     assert page.volume.value() == 26
     QTest.mouseClick(page.rename, Qt.LeftButton)
-    dialog = QApplication.activeModalWidget()
-    entry = dialog.findChild(QLineEdit)
+    assert QApplication.activeModalWidget() is None and page.subpage.isVisible()
+    entry = page.subpage.findChild(QLineEdit)
     entry.setText("   ")
-    assert not dialog.findChild(QPushButton, "action").isEnabled()
+    assert not page.subpage.findChild(QPushButton, "action").isEnabled()
     entry.setText("我的耳机")
     QTest.keyClick(entry, Qt.Key_Return)
-    assert page.name.text() == "我的耳机"
+    assert page.name.text() == "我的耳机" and not page.subpage.isVisible()
     for title, (_, choices, _) in page.OPTIONS.items():
         row = next(b for b in page.findChildren(QPushButton) if b.accessibleName() == title)
         row.click()
-        dialog = QApplication.activeModalWidget()
-        options = dialog.findChildren(QPushButton, "choice")
+        assert QApplication.activeModalWidget() is None and page.subpage.isVisible()
+        options = page.subpage.findChildren(QPushButton, "network")
         assert options[0].isChecked()
         options[1].click()
-        assert page.settings[title] == choices[1]
+        assert page.settings[title] == choices[1] and not page.subpage.isVisible()
     window.navigate("send")
     window.navigate("pods")
     assert page.name.text() == "我的耳机" and page.volume.value() == 26
@@ -594,10 +594,11 @@ def test_wifi_selection_power_edit_and_details(window):
     assert page.rows[target].mark.isVisible() and not page.rows[initial].mark.isVisible()
     assert page.other_list.count() == 6
     page.edit.click()
-    dialog = QApplication.activeModalWidget()
-    auto = next(t for t in dialog.findChildren(Toggle) if t.accessibleName().endswith(target))
+    assert QApplication.activeModalWidget() is None and page.subpage.isVisible()
+    auto = next(t for t in page.subpage.findChildren(Toggle) if t.accessibleName().endswith(target))
     auto.click()
-    dialog.accept()
+    page.subpage.accept()
+    assert not page.subpage.isVisible()
     assert target in page.auto_join
     page.power.click()
     page.power.click()

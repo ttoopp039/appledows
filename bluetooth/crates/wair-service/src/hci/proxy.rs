@@ -181,6 +181,7 @@ pub(crate) struct Core {
     local_version: Option<[u8; 8]>,
     /// The controller's BD_ADDR (Read_BD_ADDR answer); 0 until Windows asked for it.
     pub(crate) local_address: u64,
+    pub(crate) route_target: Option<u64>,
     /// Open SCO/eSCO (call audio) links: handle -> device address.
     pub(crate) sco_links: HashMap<u16, u64>,
     /// The link whose call audio setup from Windows is held (one HCI command at a time), and since when.
@@ -246,6 +247,10 @@ pub(crate) struct Link {
     pub(crate) aap: Option<Arc<AapChannel>>,
     /// Windows' cached SDP records of the device list AAP (PSM 0x1001): AirPods.
     pub(crate) aap_device: bool,
+    pub(crate) sdp: super::did::Channel,
+    pub(crate) did_applied: bool,
+    pub(crate) reports: wair_ipc::routing::Reports,
+    routed_at: Option<u64>,
     pub(crate) decline: Option<HandsFreeDecline>,
     /// HD voice: our voice link on this link, and an app channel waiting for Hands-Free to connect.
     pub(crate) voice: Option<VoiceLink>,
@@ -294,6 +299,10 @@ impl Link {
             rx_have: 0,
             aap: None,
             aap_device: false,
+            sdp: Default::default(),
+            did_applied: false,
+            reports: Default::default(),
+            routed_at: None,
             decline: None,
             voice: None,
             voice_wanted: None,
@@ -439,6 +448,7 @@ impl HciProxy {
             acl_framed: false,
             local_version: None,
             local_address: 0,
+            route_target: None,
             sco_links: HashMap::new(),
             held_call_audio: None,
             held_since: 0,
@@ -717,7 +727,43 @@ impl HciProxy {
             return Err(error);
         }
         log::info!(target: "aap", "{address:012X}: channel open (local 0x{:04X}, remote 0x{:04X})", ch.local_cid, ch.remote_cid());
+        let st = self.lock();
+        if st.links.get(&ch.link_handle).is_some_and(|l| l.has_aap(&ch) && l.aap_device && l.encrypted)
+            && (1..0xffff_ffff_ffff).contains(&st.core.local_address) {
+            let mut caps = vec![0xf4, 1, 0, 7, 0, 3];
+            caps.extend(wair_ipc::routing::address(st.core.local_address));
+            ch.post(caps);
+            ch.post(vec![0xf7, 1, 2]); // ordered idle release, additive to the v1 handshake
+            ch.post(vec![0xf7, 1, 4]); // tolerant 0x2E roster parsing & source preservation
+            ch.post(vec![0xf7, 1, 5]); // dual-host routing before initial 0x09 0x06 ownership report
+            if st.links[&ch.link_handle].did_applied { ch.post(vec![0xf7,1,1]); }
+        }
         Ok(ch)
+    }
+
+    pub(crate) fn smart_route(&self, ch: &Arc<AapChannel>, op: wair_ipc::routing::Operation) {
+        use wair_ipc::routing::{Operation, address};
+        let mut st = self.lock();
+        let State { links, core } = &mut *st;
+        let Some(link) = channel_link(links, ch).filter(|l| l.has_aap(ch) && ch.is_open()) else {return};
+        let now = core.now();
+        let pc = address(core.local_address);
+        if core.route_target != Some(link.address) || !link.aap_device || !link.encrypted
+            || pc == [0;6] || pc == [255;6] || link.call_audio
+            || (op == Operation::Claim && link.mic_reported)
+            || link.routed_at.is_some_and(|t| now.saturating_sub(t) < 100 && op != Operation::Release) {
+            ch.post(vec![0xf6, 1, 1]);
+            return;
+        }
+        let frames = link.reports.frames(pc, op);
+        if frames.is_empty() {
+            ch.post(vec![0xf6, 1, 2]);
+            return;
+        }
+        link.routed_at = Some(now);
+        for packet in frames {
+            core.send_l2cap(link.handle, ch.remote_cid(), &packet);
+        }
     }
 
     /// The first half of [`Self::open`]: the channel, its Connection Request sent once the link is encrypted.
@@ -735,6 +781,7 @@ impl HciProxy {
             return Err(error::BUSY);
         }
         let ch = Arc::new(AapChannel::new(link.handle, link.id, core.next_cid()));
+        link.reports = Default::default();
         link.aap = Some(ch.clone());
         if link.encrypted {
             core.connect(link, &ch);
@@ -951,6 +998,9 @@ impl State {
                         || (cid == 0x0001 && (link.aap.is_some() || link.decline.is_some() || !link.ids.is_empty()) && has_several_commands(&head))
                         || is_own_avdtp_answer(link, cid, sig);
                     if cid == 0x0001 && !link.inbound_ours {
+                        if core.route_target == Some(link.address) && link.aap_device && total == head.len() && usize::from(u16_at(&head, 4)) == sig.len() {
+                            link.sdp.inbound(sig);
+                        }
                         core.note_inbound_signaling(link, sig);
                     }
                     // The AirPods' AVDTP for Windows (our own answers are logged where they are handled).
@@ -1447,6 +1497,7 @@ impl Core {
                     }
                 }
             }
+            link.reports.receive(&pdu[4..]);
             ch.deliver(&pdu[4..]);
         } else if link.decline.as_ref().is_some_and(|d| cid == d.local_cid) {
             self.on_decline_frame(link, &pdu[4..]);
@@ -2371,7 +2422,7 @@ impl AapChannel {
         packet
     }
 
-    fn post(&self, message: Vec<u8>) {
+    pub(crate) fn post(&self, message: Vec<u8>) {
         let mut m = self.messages.lock().unwrap_or_else(PoisonError::into_inner);
         // Ignored once the channel ended.
         if !m.done {
@@ -2694,6 +2745,56 @@ mod tests {
     use super::testing::*;
     use super::*;
     use wair_ipc::aap::FromService;
+
+    #[test]
+    fn routing_requires_lease_and_current_channel_and_rechecks_phone_calls() {
+        use wair_ipc::routing::Operation;
+        let rig = Rig::new();
+        *rig.registry.services.lock().unwrap() = (true, 0);
+        rig.connect();
+        rig.encrypt();
+        rig.proxy.lock().core.local_address = 0x010203040506;
+        let ch = rig.open_aap();
+        rig.proxy.smart_route(&ch, Operation::Query);
+        assert!(rig.sent().is_empty());
+        assert!(rig.proxy.lease(ADDRESS, true));
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,46,0,1,0,2,1,2,3,4,5,6,2,6,2,3,4,5,6,7,1,0]);
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,9,0,6,0,0,0,0]);
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,14,0,7,6,5,4,3,2,1]);
+        rig.proxy.smart_route(&ch, Operation::Claim);
+        assert!(rig.sent().is_empty());
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,14,0,7,6,5,4,3,2,2]);
+        rig.proxy.smart_route(&ch, Operation::Claim);
+        assert_eq!(rig.sent().len(), 4);
+        rig.proxy.smart_route(&ch, Operation::Release);
+        let returned = rig.sent();
+        assert_eq!(returned.len(), 3);
+        assert!(returned[2].2.ends_with(&[4,0,4,0,9,0,6,0,0,0,0]));
+        rig.disconnect(HANDLE);
+        rig.proxy.smart_route(&ch, Operation::Release);
+        assert!(rig.sent().is_empty());
+    }
+
+    #[test]
+    fn routing_allows_dual_host_claim_before_first_ownership_report() {
+        use wair_ipc::routing::Operation;
+        let rig = Rig::new();
+        *rig.registry.services.lock().unwrap() = (true, 0);
+        rig.connect();
+        rig.encrypt();
+        rig.proxy.lock().core.local_address = 0x010203040506;
+        let ch = rig.open_aap();
+        assert!(rig.proxy.lease(ADDRESS, true));
+        // Two active hosts, NO 0x09 0x06 ownership packet received yet
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,46,0,1,0,2,1,2,3,4,5,6,2,6,2,3,4,5,6,7,1,0]);
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,14,0,7,6,5,4,3,2,2]);
+        rig.proxy.smart_route(&ch, Operation::Claim);
+        assert_eq!(rig.sent().len(), 4);
+        // Remote call remains blocked even without ownership report
+        rig.l2cap_in(ch.local_cid, &[4,0,4,0,14,0,7,6,5,4,3,2,1]);
+        rig.proxy.smart_route(&ch, Operation::Claim);
+        assert!(rig.sent().is_empty());
+    }
 
     const MIC_START: [u8; 12] = [0x04, 0x00, 0x04, 0x00, 0x58, 0x00, 0x00, 0x00, 0x09, 0x00, 0x03, 0x01];
 

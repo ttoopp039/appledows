@@ -3,7 +3,7 @@ name = "poddesk-bluetooth"
 description = "PodDesk Bluetooth audio control service"
 edition.workspace = true
 license.workspace = true
-version.workspace = true
+version = "0.7.5"
 
 [[bin]]
 name = "poddesk-bluetooth"

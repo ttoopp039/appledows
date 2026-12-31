@@ -10,7 +10,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "poddesk-bluetooth"
-version = "0.6.0"
+version = "0.7.5"
 dependencies = [
  "log",
  "wair-ipc",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "wair-ipc"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "windows-link"

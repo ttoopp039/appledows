@@ -123,7 +123,7 @@ class Preview(QMainWindow):
         outer.addLayout(column)
         column.setContentsMargins(gutter, 0, gutter, 0)
         column.setSpacing(0)
-        header = QHBoxLayout()
+        self.header = header = QHBoxLayout()
         self.title = QLabel()
         self.title.setFont(font(27, QFont.Bold))
         self.title.setFixedHeight(88)
@@ -151,6 +151,8 @@ class Preview(QMainWindow):
         # The editor keeps the inset canvas. AirDrop owns the full workspace width.
         (outer if show_airdrop else column).addWidget(self.body, 1)
         self.airdrop = None
+        self.active_subpage = None
+        self._mounted_subpages = set()
         if show_airdrop:
             self.setWindowTitle(f"{APP_NAME} · 离线预览")
             if pages is None:
@@ -163,6 +165,8 @@ class Preview(QMainWindow):
             header.addWidget(self.wifi.edit)
             header.addWidget(self.wifi.detail.header, 1)
             self.wifi.detail_changed.connect(self.show_wifi_detail)
+            self.pods.subpage_requested.connect(lambda sp: self.open_subpage("pods", sp))
+            self.wifi.subpage_requested.connect(lambda sp: self.open_subpage("wifi", sp))
             QShortcut(QKeySequence("Esc"), self.wifi.detail.header, activated=self.wifi.close_details)
             content = QVBoxLayout(self.body)
             content.setContentsMargins(0, 0, 0, 0)
@@ -287,7 +291,47 @@ class Preview(QMainWindow):
         self.nav["settings"] = gear
         return rail
 
+    def open_subpage(self, section, subpage):
+        if self.active_subpage and self.active_subpage[1] is not subpage:
+            self.close_subpage()
+        if self.wifi.selected is not None:
+            self.wifi.close_details()
+        if subpage not in self._mounted_subpages:
+            self._mounted_subpages.add(subpage)
+            self.header.addWidget(subpage.header, 1)
+            self.body.layout().addWidget(subpage)
+            QShortcut(QKeySequence("Esc"), subpage.header, activated=subpage.dismiss)
+            subpage.closed.connect(lambda sp=subpage: self.close_subpage(sp))
+        subpage._opened = True
+        self.active_subpage = (section, subpage)
+        self.title.setVisible(False)
+        self.wifi.edit.setVisible(False)
+        self.pods.setVisible(False)
+        self.wifi.setVisible(False)
+        subpage.header.setVisible(True)
+        subpage.setVisible(True)
+
+    def close_subpage(self, subpage=None):
+        if self.active_subpage is None:
+            return
+        _, current = self.active_subpage
+        if subpage is not None and current is not subpage:
+            return
+        self.active_subpage = None
+        if current._opened:
+            current._opened = False
+            current.closed.emit()
+        current.header.hide()
+        current.hide()
+        if self.wifi.selected is None:
+            self.title.setVisible(True)
+            self.pods.setVisible(self.page == "pods")
+            self.wifi.setVisible(self.page == "wifi")
+            self.wifi.edit.setVisible(self.page == "wifi")
+
     def show_wifi_detail(self, opened):
+        if opened:
+            self.close_subpage()
         self.title.setVisible(not opened)
         self.wifi.detail.header.setVisible(opened)
         self.wifi.detail.setVisible(opened)
@@ -303,6 +347,7 @@ class Preview(QMainWindow):
             self.setFocus()
         self.page = page
         if self.airdrop:
+            self.close_subpage()
             self.airdrop.setVisible(page == "send")
             self.history.setVisible(page == "history")
             self.pods.setVisible(page == "pods")

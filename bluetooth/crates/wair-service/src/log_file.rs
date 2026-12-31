@@ -29,6 +29,26 @@ pub fn default_path() -> PathBuf {
     std::env::current_exe().expect("service path").with_file_name("logs").join("service.log")
 }
 
+// Addresses and contiguous HCI hex payloads must not reach the normal file log.
+fn redact(text: &str) -> String {
+    let mut clean = String::new();
+    for word in text.split_inclusive(|c: char| !c.is_ascii_hexdigit()) {
+        let n = word.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if n >= 12 {
+            clean.push_str("[redacted]");
+            clean.push_str(&word[n..]);
+        } else {
+            clean.push_str(word);
+        }
+    }
+    clean
+}
+
+#[test]
+fn hides_addresses_and_hex_payloads() {
+    assert_eq!(redact("耳机 001122AAbbCC: 0400040009000601000000"), "耳机 [redacted]: [redacted]");
+}
+
 struct Entry {
     time: SystemTime,
     level: &'static str,
@@ -75,7 +95,7 @@ impl LogFile {
 
     /// Queues one line; `level` is INFO, WARN or ERROR. Any thread, never blocks on the disk.
     pub fn add(&self, level: &'static str, area: &str, text: &str) {
-        let entry = Entry { time: SystemTime::now(), level, area: area.to_owned(), text: text.to_owned() };
+        let entry = Entry { time: SystemTime::now(), level, area: area.to_owned(), text: redact(text) };
         lock(&self.inner.queue).push_back(entry);
         self.inner.pending.notify_one();
     }

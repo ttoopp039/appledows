@@ -18,13 +18,14 @@ def icon():
     return QIcon(str(LOGO))
 
 
-def arguments():
+def arguments(*, switch_demo=False):
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--scenario", choices=["overlap", "readonly", "headphone", "unconfirmed", "switch", "offline"])
     parser.add_argument("--screenshot", type=Path, help="render an offline view and exit")
-    parser.add_argument("--page", choices=["send", "pods", "history", "settings", "wifi"], default="send")
+    parser.add_argument("--page", choices=["send", "pods", "history", "settings", "wifi"], default="pods" if switch_demo else "send")
     parser.add_argument("--check-adapters", action="store_true", help="import bundled drivers without accessing hardware")
+    parser.set_defaults(switch_demo=switch_demo)
     return parser.parse_args()
 
 
@@ -40,7 +41,7 @@ class Desktop(QObject):
             folder = legacy
         data = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation))
         self.runtime = Runtime(folder, history=None if args.screenshot else data / "history.json")
-        self.widget = MainWindow(self.runtime.dispatch)
+        self.widget = MainWindow(self.runtime.dispatch, switch_demo=getattr(args, 'switch_demo', False))
         if args.screenshot:
             self.widget.setAttribute(Qt.WA_DontShowOnScreen)
         else:
@@ -55,7 +56,7 @@ class Desktop(QObject):
         self.runtime.on_ready = self.snapshot_ready.emit
         if not args.screenshot and QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(app.windowIcon(), self)
-            self.tray.setToolTip("appledows")
+            self.tray.setToolTip(self.widget.app_title)
             self.menu = QMenu()
             self.menu.addAction("打开 appledows", self.restore)
             self.exit_action = self.menu.addAction("退出", self.quit)
@@ -141,8 +142,8 @@ class Desktop(QObject):
         self.runtime.stop()
 
 
-def main():
-    args = arguments()
+def main(*, switch_demo=False):
+    args = arguments(switch_demo=switch_demo)
     if args.check_adapters:
         import poddesk.drop
         import poddesk.ear
@@ -176,7 +177,9 @@ def main():
         if legacy:
             legacy.setStaleLockTime(0)
         if not lock.tryLock(0) or (legacy and not legacy.tryLock(0)):
-            QMessageBox.information(None, "appledows", "appledows 已经运行，请从系统托盘打开。")
+            message = ("请先从系统托盘退出正在运行的 appledows，再打开智能流转测试版。"
+                       if args.switch_demo else "appledows 已经运行，请从系统托盘打开。")
+            QMessageBox.information(None, "appledows", message)
             return 0
     desktop = Desktop(app, args)
     try:

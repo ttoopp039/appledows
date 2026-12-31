@@ -46,3 +46,7 @@
 | 100 条历史、32 台设备、1 个活动任务的完整快照 | 578.025 | 25.127 |
 
 这些测量只覆盖进程内操作。Wi-Fi 用例复用已解析的网络对象，未计入系统扫描、网络请求和对象构造。快照用例未计入界面绘制。数据不能用来推算实际无线带宽、设备连接时间或整机耗电。
+
+## 实验性 AirPods 流转
+
+桌面扩展通过相对路径依赖同仓库的 `bluetooth/crates/wair-ipc` 纯 Rust 编解码库，构建时保留 bluetooth 工作区。该库不启动服务、不加载驱动。AapSession 按 epoch 持有 Reports 和路由状态，`backend/src/routing.rs` 按单调时间处理 AAP 事件、音频采样和命令。Python 耳机线程串行写管道，独立 COM 线程仅在开启时运行。关闭模块或退出清理句柄。见 [接口](SMART_SWITCH.md) 和 [验收](SMART_SWITCH_VALIDATION.md)。

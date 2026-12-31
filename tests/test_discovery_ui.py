@@ -62,6 +62,27 @@ def test_broadcast_stays_in_search_and_only_paired_ears_attach(screen):
     assert "a" not in f.bubbles
 
 
+def test_channel_loss_returns_to_pairing_until_new_report(screen):
+    w, view, _ = screen
+    page = w.pods
+    p = view["pods"]
+    p.update(source="aap", link="ready", epoch="one", name="AirPods Pro", model="AirPods Pro")
+    page.sync(view)
+    assert page.panel.isVisible()
+    p.update(source="windows", link="linked", epoch="", issue="耳机通道已关闭，请重新连接",
+             devices=[dict(key="a", name="AirPods Pro", kind="paired", selected=True,
+                           connected=True, control=True, active=False)])
+    page.sync(view)
+    assert page.finder.hero.isVisible() and not page.panel.isVisible()
+    assert not page.finder.back.isVisible()
+    p.update(source="aap", link="syncing", epoch="two", issue="")
+    page.sync(view)
+    assert page.finder.isVisible()
+    p.update(link="ready")
+    page.sync(view)
+    assert page.panel.isVisible()
+
+
 def test_ear_detection_follows_live_session(screen):
     w, view, calls = screen
     page = w.pods
@@ -69,7 +90,7 @@ def test_ear_detection_follows_live_session(screen):
     p.update(source="aap", link="ready", epoch="one", name="耳机", in_ear=[True, False])
     page.sync(view)
     assert page.panel.isVisible() and not page.finder.isVisible()
-    assert set(page.actions) == {"音频与路径", "入耳检测", "搜索耳机"}
+    assert list(page.actions) == ["音频与路径", "入耳检测", "音频流转", "搜索耳机"]
     assert page.ear_state.text() == "左耳 · 右耳"
     page.actions["入耳检测"].click()
     assert "右耳未入耳" in page.reading.text()

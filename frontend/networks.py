@@ -1,8 +1,8 @@
 """Wi-Fi page. Selection is always bound to the backend's current scan."""
 from PySide6.QtWidgets import QLineEdit, QSizePolicy
 
-from .airdrop import FileList, Toggle, button, label, layout
-from .device_pages import WiFi, signal_icon
+from .airdrop import Toggle, button, label, layout
+from .device_pages import WiFi, group, rule, signal_icon
 from .headphones import note
 
 
@@ -14,8 +14,10 @@ class Networks(WiFi):
         self.state = {}
         self.items = {}
         self.snapshot = None
+        self.editing_profiles = False
         super().__init__(gutter)
         self.detail.password.clicked.connect(self.new_password)
+        self.subpage.closed.connect(self._subpage_closed)
         self.power.clicked.connect(self.toggle_power)
         self.power.setChecked(False)
         self.power.setEnabled(False)
@@ -37,9 +39,15 @@ class Networks(WiFi):
         self.power.setChecked(bool(self.state.get("power")))
         self.submit("wifi", action="power", enabled=enabled)
 
+    def _subpage_closed(self):
+        self.editing_profiles = False
+
     def sync(self, state):
         if self.selected is not None and (state["power"] is False or self.state["source"] != state["source"]):
             self.close_details()
+        if self.editing_profiles and (state["power"] is False or not state["profiles"] or self.state["source"] != state["source"]):
+            self.subpage.dismiss()
+        previous_profiles = self.state.get("profiles") if self.state else None
         self.state = state
         busy = state["busy"] not in ("", "status", "scan")
         self.power.setChecked(state["power"] is True)
@@ -70,6 +78,8 @@ class Networks(WiFi):
             self.sync_rows(state)
         if self.selected is not None:
             self.refresh_details()
+        if self.editing_profiles and state["profiles"] != previous_profiles:
+            self._populate_profiles()
 
     def sync_rows(self, state):
         previous = self.items
@@ -132,11 +142,15 @@ class Networks(WiFi):
             row.join.setAccessibleName(("已连接 " if self.current == key else "加入 ") + self.items[key]["name"])
 
     def learn(self):
-        dialog, content = self.sheet("无线局域网")
-        note(content, "Windows 模式控制所选网卡的软件开关。并发模式只开关上网连接，保留 AirDrop 所需无线接口。"
-                      "切换网络可能短暂中断连接。已保存网络可以在编辑中管理。")
-        content.addWidget(button("好", "action", dialog.accept))
-        dialog.open()
+        self.editing_profiles = False
+        self.subpage.clear()
+        self.subpage.set_title("无线局域网")
+        card = group()
+        box = layout(card, vertical=True, margin=(20, 14, 20, 14))
+        note(box, "Windows 模式控制所选网卡的软件开关。并发模式只开关上网连接，保留 AirDrop 所需无线接口。"
+                  "切换网络可能短暂中断连接。已保存网络可以在编辑中管理。")
+        self.subpage.stack.addWidget(card)
+        self.open_subpage()
 
     def connect_to(self, key):
         net = self.items.get(key)
@@ -175,9 +189,10 @@ class Networks(WiFi):
         dialog.open()
         entry.setFocus()
 
-    def profile(self, content, profile, dialog, title):
-        line = layout(spacing=6)
-        caption = label(title, 14)
+    def profile(self, content, profile, title):
+        line = layout(spacing=10, margin=(0, 7, 0, 7))
+        caption = label(title, 15)
+        caption.setFixedHeight(40)
         caption.setToolTip(title)
         caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         line.addWidget(caption, 1)
@@ -188,7 +203,6 @@ class Networks(WiFi):
         line.addWidget(toggle)
 
         def change(action, enabled=None):
-            dialog.accept()
             self.submit("wifi", action=action, key=profile["key"], enabled=enabled)
 
         toggle.clicked.connect(lambda on: change("auto", on))
@@ -198,16 +212,23 @@ class Networks(WiFi):
         line.addWidget(forget)
         content.addLayout(line)
 
+    def _populate_profiles(self):
+        self.subpage.clear()
+        self.subpage.set_title("已保存网络")
+        hint = note(self.subpage.stack, "右侧开关控制自动加入。忘记网络会删除已保存的连接配置。")
+        hint.setContentsMargins(20, 0, 20, 0)
+        card = group()
+        rows = layout(card, vertical=True, margin=(20, 0, 20, 0))
+        for i, profile in enumerate(self.state["profiles"]):
+            if i:
+                rows.addWidget(rule())
+            self.profile(rows, profile, profile["name"])
+        self.subpage.stack.addWidget(card)
+
     def edit_networks(self):
-        dialog, content = self.sheet("已保存网络")
-        note(content, "右侧开关控制自动加入。忘记网络会删除已保存的连接配置。")
-        listing = FileList()
-        listing.setFixedHeight(min(340, 48 * len(self.state["profiles"])))
-        content.addWidget(listing)
-        for profile in self.state["profiles"]:
-            self.profile(listing.rows, profile, dialog, profile["name"])
-        content.addWidget(button("完成", "action", dialog.accept, 36))
-        dialog.open()
+        self.editing_profiles = True
+        self._populate_profiles()
+        self.open_subpage()
 
     def selected_profile(self):
         net = self.items[self.selected.network_key]

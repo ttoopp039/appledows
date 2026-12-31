@@ -29,6 +29,8 @@ QFrame#group, QPushButton#row { background: #f5f7fa; border-radius: 16px; }
 QPushButton#row { padding: 0; }
 QPushButton#row:hover, QPushButton#network:hover { background: #ebf1fa; }
 QPushButton#network { color: #17232d; padding: 0; border-left: none; border-radius: 9px; }
+QPushButton#network:checked { background: transparent; color: #1967ce; }
+QPushButton#network:checked:hover { background: #ebf1fa; }
 QPushButton#info { padding: 0; text-align: center; border-radius: 16px; }
 QPushButton#info:hover { background: #deebff; }
 QPushButton#networkAction { background: #f5f7fa; color: #1967ce; padding: 0 18px; border-radius: 16px; }
@@ -295,6 +297,7 @@ class Volume(QSlider):
 
 
 class AirPods(SettingsPage):
+    subpage_requested = Signal(object)
     OPTIONS = {
         "音频与路径": ("音频输出", ("AirPods Pro", "电脑扬声器"), SPEAKER),
         "入耳检测": ("摘耳暂停", ("关闭", "开启"), "M5 12a7 7 0 1 1 12 5l-2 3a4 4 0 0 1-7-2M9 12a3 3 0 1 1 5 2l-2 2"),
@@ -303,6 +306,7 @@ class AirPods(SettingsPage):
     def __init__(self, gutter, preview=True):
         super().__init__(gutter)
         self.setAccessibleName("AirPods")
+        self.subpage = SubPage(gutter, back_label="返回 AirPods")
         self.panel = QWidget()
         self.detail_stack = layout(self.panel, vertical=True)
         self.detail_stack.setAlignment(Qt.AlignTop)
@@ -366,6 +370,7 @@ class AirPods(SettingsPage):
         options = group()
         rows = layout(options, vertical=True)
         actions = {key: data[2] for key, data in self.OPTIONS.items()}
+        actions["音频流转"] = "M3 8h17l-4-4M21 16H4l4 4"
         actions["搜索耳机"] = "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"
         self.actions = {}
         for i, (title, icon) in enumerate(actions.items()):
@@ -375,7 +380,12 @@ class AirPods(SettingsPage):
                 inset = layout(margin=(56, 0, 20, 0))
                 inset.addWidget(rule())
                 rows.addLayout(inset)
-            callback = self.open_search if title == "搜索耳机" else lambda key=title: self.configure(key)
+            if title == "搜索耳机":
+                callback = self.open_search
+            elif title == "音频流转":
+                callback = lambda: self.open_routing()
+            else:
+                callback = lambda key=title: self.configure(key)
             action = self.actions[title] = button("", "row", callback, 50)
             action.setAccessibleName(title)
             row = layout(action, spacing=13, margin=(16, 0, 16, 0))
@@ -390,6 +400,9 @@ class AirPods(SettingsPage):
                 self.ear_state = label("左耳 · 右耳", 13, "muted")
                 self.ear_details = "左右耳均已入耳" if preview else ""
                 row.addWidget(self.ear_state)
+            elif title == "音频流转":
+                self.route_state = label("已关闭", 13, "muted")
+                row.addWidget(self.route_state)
             row.addWidget(glyph(line_icon(CHEVRON, 16, "#8595a6")))
             rows.addWidget(action)
         self.detail_stack.addWidget(options)
@@ -406,6 +419,20 @@ class AirPods(SettingsPage):
             self.finder.show()
             self.verticalScrollBar().setValue(0)
         self.finder.back.setVisible(can_return)
+
+    def open_subpage(self, page=None):
+        self.subpage_requested.emit(page or self.subpage)
+
+    def open_routing(self):
+        self.subpage.clear()
+        self.subpage.set_title("音频流转")
+        card = group()
+        box = layout(card, vertical=True, margin=(20, 14, 20, 14))
+        note = label("连接真实耳机后可在多设备间自动切换音频。", 14, "muted")
+        note.setWordWrap(True)
+        box.addWidget(note)
+        self.subpage.stack.addWidget(card)
+        self.open_subpage()
 
     def open_search(self):
         self.show_search(True)
@@ -424,41 +451,66 @@ class AirPods(SettingsPage):
         self.finder.dismiss()
 
     def edit_name(self):
-        dialog, stack = self.sheet("耳机名称")
+        self.subpage.clear()
+        self.subpage.set_title("耳机名称")
+        card = group()
+        box = layout(card, vertical=True, spacing=10, margin=(20, 16, 20, 16))
         entry = QLineEdit(self.name.text())
         entry.setAccessibleName("耳机名称")
         entry.setMaxLength(24)
         entry.setFont(typeface(15))
         entry.selectAll()
-        stack.addWidget(entry)
+        box.addWidget(entry)
+        self.subpage.stack.addWidget(card)
 
         def save():
             self.name.setText(entry.text().strip())
             self.rename.setAccessibleName("名称 " + self.name.text())
-            dialog.accept()
+            self.subpage.dismiss()
 
-        done = button("完成", "action", save, 36)
+        done = button("完成", "action", save, 44)
         done.setDefault(True)
         entry.textChanged.connect(lambda text: done.setEnabled(bool(text.strip())))
-        stack.addWidget(done)
-        dialog.open()
+        entry.returnPressed.connect(lambda: done.isEnabled() and save())
+        self.subpage.stack.addWidget(done)
+        self.open_subpage()
 
     def configure(self, key):
         title, choices, _ = self.OPTIONS[key]
-        dialog, stack = self.sheet(title)
+        self.subpage.clear()
+        self.subpage.set_title(title)
         if key == "入耳检测":
-            stack.addWidget(label(self.ear_details, 14, "muted"))
+            status_card = group()
+            status_box = layout(status_card, margin=(20, 0, 20, 0))
+            caption = label("佩戴状态", 15)
+            caption.setFixedHeight(50)
+            status_box.addWidget(caption, 1)
+            status_box.addWidget(label(self.ear_details, 15, "muted"))
+            self.subpage.stack.addWidget(status_card)
 
         def select(value):
             self.settings[key] = value
-            dialog.accept()
+            self.subpage.dismiss()
 
-        for choice in choices:
-            option = button(choice, "choice", lambda value=choice: select(value), 40)
+        card = group()
+        rows = layout(card, vertical=True, margin=(20, 2, 20, 2))
+        for i, choice in enumerate(choices):
+            if i:
+                rows.addWidget(rule())
+            option = button("", "network", lambda value=choice: select(value), 50)
             option.setCheckable(True)
-            option.setChecked(choice == self.settings[key])
-            stack.addWidget(option)
-        dialog.open()
+            selected = choice == self.settings[key]
+            option.setChecked(selected)
+            row = layout(option, spacing=10)
+            text = label(choice, 15)
+            if selected:
+                text.setStyleSheet(f"color: {BLUE};")
+            row.addWidget(text, 1)
+            if selected:
+                row.addWidget(glyph(line_icon(CHECK, 20, BLUE)))
+            rows.addWidget(option)
+        self.subpage.stack.addWidget(card)
+        self.open_subpage()
 
 
 def signal_icon(level, color=INK, size=21):
@@ -490,6 +542,83 @@ class NetworkTitle(QLabel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.set_ssid(self.ssid)
+
+
+class SubPage(SettingsPage):
+    """In-window secondary page matching NetworkDetail styling."""
+    closed = Signal()
+
+    def __init__(self, gutter, title="", back_label="返回"):
+        super().__init__(gutter)
+        self._opened = False
+        self.stack.setSpacing(17)
+        self.header = QWidget()
+        self.header.setFixedHeight(88)
+        bar = layout(self.header)
+        self.back = button("", "wifiBack", self.dismiss, 44)
+        self.back.setFixedWidth(44)
+        self.back.setAccessibleName(back_label)
+        self.back.setToolTip(f"{back_label} (Esc)")
+        self.back.setIcon(QIcon(line_icon("M15 5L8 12l7 7", 24, INK)))
+        self.back.setIconSize(QSize(24, 24))
+        self.back.setStyleSheet("""
+            QPushButton { padding: 0; text-align: center; border-radius: 22px;
+                background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #f6f9fd,stop:1 #eaf1fa); }
+            QPushButton:hover { background: #dfedff; }
+            QPushButton:pressed { background: #cedff6; }
+        """)
+        bar.addWidget(self.back)
+        self.title_label = NetworkTitle()
+        bar.addWidget(self.title_label, 1)
+        bar.addSpacing(self.back.width())
+        self.header.hide()
+        self.hide()
+        effect = QGraphicsOpacityEffect(self.widget())
+        effect.setOpacity(1.)
+        self.widget().setGraphicsEffect(effect)
+        self.fade = QPropertyAnimation(effect, b"opacity", self)
+        self.fade.setDuration(210)
+        self.fade.setStartValue(0.)
+        self.fade.setEndValue(1.)
+        self.fade.setEasingCurve(QEasingCurve.OutCubic)
+        self.set_title(title)
+
+    def set_title(self, title):
+        self.setWindowTitle(title)
+        self.setAccessibleName(title)
+        self.title_label.set_ssid(title)
+
+    def _clear_layout(self, target):
+        while target.count():
+            item = target.takeAt(0)
+            if widget := item.widget():
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+            elif child := item.layout():
+                self._clear_layout(child)
+                child.deleteLater()
+
+    def clear(self):
+        self._clear_layout(self.stack)
+
+    def dismiss(self):
+        if self._opened:
+            self._opened = False
+            self.closed.emit()
+
+    def accept(self):
+        self.dismiss()
+
+    def close(self):
+        self.dismiss()
+        return True
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.verticalScrollBar().setValue(0)
+        if motion_enabled():
+            self.fade.start()
 
 
 class NetworkDetail(SettingsPage):
@@ -609,6 +738,7 @@ class NetworkDetail(SettingsPage):
 
 class WiFi(SettingsPage):
     detail_changed = Signal(bool)
+    subpage_requested = Signal(object)
     NETWORKS = {
         "Studio Demo": 3, "Demo Guest": 2, "Demo Cafe": 2, "Demo Library": 1,
         "Demo Home": 2, "Demo Office": 3, "Demo Garden": 2,
@@ -623,6 +753,7 @@ class WiFi(SettingsPage):
         self.saved = set(self.auto_join)
         self.selected = None
         self.detail = NetworkDetail(gutter, self)
+        self.subpage = SubPage(gutter, back_label="返回无线局域网")
         self.edit = button("编辑", "editNetworks", self.edit_networks, 36)
         self.edit.setFont(typeface(14, QFont.Medium))
         self.edit.setStyleSheet("""
@@ -741,18 +872,26 @@ class WiFi(SettingsPage):
         self.saved.add(ssid)
         self.refresh()
 
+    def open_subpage(self, page=None):
+        self.subpage_requested.emit(page or self.subpage)
+
     def learn(self):
-        dialog, content = self.sheet("无线局域网")
+        self.subpage.clear()
+        self.subpage.set_title("无线局域网")
+        card = group()
+        box = layout(card, vertical=True, margin=(20, 14, 20, 14))
         message = label("点击网络名称模拟加入，点击右侧信息按钮查看信号和自动加入设置。"
                         "这些操作只在预览窗口内生效，不会更改电脑的网络连接。", 14, "muted")
         message.setWordWrap(True)
-        content.addWidget(message)
-        content.addWidget(button("好", "action", dialog.accept, 36))
-        dialog.open()
+        box.addWidget(message)
+        self.subpage.stack.addWidget(card)
+        self.open_subpage()
 
     def auto_switch(self, content, ssid, title):
-        line = layout()
-        line.addWidget(label(title, 15), 1)
+        line = layout(margin=(0, 7, 0, 7))
+        caption = label(title, 15)
+        caption.setFixedHeight(40)
+        line.addWidget(caption, 1)
         toggle = Toggle()
         toggle.setAccessibleName("自动加入 " + ssid)
         toggle.setChecked(ssid in self.auto_join)
@@ -761,12 +900,17 @@ class WiFi(SettingsPage):
         content.addLayout(line)
 
     def edit_networks(self):
-        dialog, content = self.sheet("自动加入")
+        self.subpage.clear()
+        self.subpage.set_title("自动加入")
+        card = group()
+        rows = layout(card, vertical=True, margin=(20, 0, 20, 0))
         for ssid in self.NETWORKS:
             if ssid in self.saved:
-                self.auto_switch(content, ssid, ssid)
-        content.addWidget(button("完成", "action", dialog.accept, 36))
-        dialog.open()
+                if rows.count():
+                    rows.addWidget(rule())
+                self.auto_switch(rows, ssid, ssid)
+        self.subpage.stack.addWidget(card)
+        self.open_subpage()
 
     def details(self, key):
         self.selected = self.rows[key]

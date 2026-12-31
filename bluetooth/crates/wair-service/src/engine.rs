@@ -566,6 +566,12 @@ impl AapHost for HciProxy {
         }
     }
 
+    fn lease(&self, address: u64, enable: bool) -> bool { HciProxy::lease(self, address, enable) }
+
+    fn route(&self, channel: &AapLink, op: wair_ipc::routing::Operation) {
+        self.smart_route(&channel.0, op);
+    }
+
     fn send(&self, channel: &AapLink, packet: &[u8]) -> bool { HciProxy::send(self, &channel.0, packet) }
 
     fn on_voice_message(&self, channel: &AapLink, message: &[u8]) { HciProxy::on_voice_message(self, &channel.0, message) }

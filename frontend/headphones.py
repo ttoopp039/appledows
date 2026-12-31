@@ -1,9 +1,10 @@
 """AirPods controls reflect confirmed readings and the current Windows render endpoint."""
 from PySide6.QtCore import QSignalBlocker, QTimer, Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QSizePolicy
 
-from .airdrop import Toggle, button, label, layout
-from .device_pages import AirPods
+from .airdrop import Toggle, button, label, layout, line_icon, typeface
+from .device_pages import BLUE, CHECK, AirPods, glyph, group, rule
 
 MODES = ("transparency", "adaptive", "anc")
 LINK = dict(waiting="等待 Windows 连接", starting="正在启动", stale="数据已过期", nearby="附近广播 · 估算",
@@ -52,7 +53,13 @@ class Headphones(AirPods):
         self.browsing = False
         self.connection = None
         self.pause = None
+        self.reading = None
+        self.subpage.closed.connect(self._subpage_closed)
         self.show_search(False)
+
+    def _subpage_closed(self):
+        self.pause = None
+        self.reading = None
 
     def stop_browsing(self):
         self.browsing = False
@@ -89,9 +96,13 @@ class Headphones(AirPods):
         p = self.p
         connected = (p["link"] in ("ready", "linked", "syncing") and
                      p["source"] not in ("none", "ble"))
-        if p["source"] == "windows" and not p["model"] and not any(
-                d.get("selected") and d.get("connected") for d in p["devices"]):
-            connected = False
+        # Windows can retain an ACL connection after the AirPods channel closes.
+        # A newly opened control pipe is not a device report either.
+        if p["source"] == "windows":
+            connected = connected and not p["model"] and any(
+                d.get("selected") and d.get("connected") for d in p["devices"])
+        elif p["source"] == "aap":
+            connected = p["link"] == "ready"
         identity = (p["epoch"], p["name"], p["source"]) if connected else None
         if identity != self.connection:
             self.browsing = False
@@ -233,7 +244,7 @@ class Headphones(AirPods):
         self.ear_details = ears
         if self.pause:
             if self.pause_epoch != p["epoch"] or not ready:
-                self.pause.window().close()
+                self.subpage.dismiss()
             else:
                 self.pause.setChecked(p["media"])
                 self.pause.setEnabled(self.can_pause)
@@ -243,31 +254,80 @@ class Headphones(AirPods):
         self.info.setVisible(bool(self.info.text()))
 
     def edit_name(self):
-        dialog, stack = self.sheet("耳机名称")
-        note(stack, self.name.text() + " · " + self.p["model"])
-        note(stack, "设备重命名暂不可用。当前服务没有写入耳机名称的接口。")
-        stack.addWidget(button("完成", "action", dialog.accept))
-        dialog.open()
+        self.subpage.clear()
+        self.subpage.set_title("耳机名称")
+        card = group()
+        rows = layout(card, vertical=True, margin=(20, 0, 20, 0))
+        for i, (title, value) in enumerate((("名称", self.name.text()), ("型号", self.p["model"] or "—"))):
+            if i:
+                rows.addWidget(rule())
+            line = layout(spacing=10)
+            caption = label(title, 15)
+            caption.setFixedHeight(50)
+            line.addWidget(caption, 1)
+            line.addWidget(label(value, 15, "muted"))
+            rows.addLayout(line)
+        self.subpage.stack.addWidget(card)
+        hint = note(self.subpage.stack, "设备重命名暂不可用。当前服务没有写入耳机名称的接口。")
+        hint.setContentsMargins(20, 0, 20, 0)
+        self.open_subpage()
 
     def configure(self, key):
-        dialog, stack = self.sheet("入耳检测" if key == "入耳检测" else self.OPTIONS[key][0])
+        self.subpage.clear()
+        self.subpage.set_title("入耳检测" if key == "入耳检测" else self.OPTIONS[key][0])
+        stack = self.subpage.stack
         if key == "音频与路径":
-            for device in self.audio["outputs"]:
+            card = group()
+            rows = layout(card, vertical=True, margin=(20, 2, 20, 2))
+            for i, device in enumerate(self.audio["outputs"]):
+                if i:
+                    rows.addWidget(rule())
                 def choose(k=device["key"]):
                     self.submit("audio", action="output", key=k)
-                    dialog.accept()
-                entry = button(device["name"].replace("&", "&&"), "choice", choose, 40)
+                    self.subpage.dismiss()
+                selected = device["key"] == self.selected_output
+                entry = button("", "network", choose, 50)
                 entry.setCheckable(True)
-                entry.setChecked(device["key"] == self.selected_output)
-                stack.addWidget(entry)
-            note(stack, self.audio["issue"] or "切换 Windows 默认播放设备，保留通讯设备设置。")
-            settings = button("系统声音设置", "link", lambda: self.submit("sound_settings"))
+                entry.setChecked(selected)
+                row = layout(entry, spacing=10)
+                text = label(device["name"], 15)
+                text.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                text.setToolTip(device["name"])
+                if selected:
+                    text.setStyleSheet(f"color: {BLUE};")
+                row.addWidget(text, 1)
+                if selected:
+                    row.addWidget(glyph(line_icon(CHECK, 20, BLUE)))
+                rows.addWidget(entry)
+            stack.addWidget(card)
+            hint = note(stack, self.audio["issue"] or "切换 Windows 默认播放设备，保留通讯设备设置。")
+            hint.setContentsMargins(20, 0, 20, 0)
+            settings = button("系统声音设置", "networkAction", lambda: self.submit("sound_settings"), 50)
+            settings.setFont(typeface(15, QFont.Medium))
             settings.setEnabled(not self.demo)
             stack.addWidget(settings)
+            if "off" in self.p["allowed"] and not self.p["pending"]:
+                epoch = self.p["epoch"]
+                def turn_off():
+                    self.submit("mode", epoch=epoch, mode="off")
+                    self.subpage.dismiss()
+                off = button("关闭噪声控制", "networkAction", turn_off, 50)
+                off.setFont(typeface(15, QFont.Medium))
+                stack.addWidget(off)
         else:
-            self.reading = note(stack, self.ear_details)
-            line = layout()
-            line.addWidget(label("摘耳暂停", 15), 1)
+            status_card = group()
+            status_row = layout(status_card, margin=(20, 0, 20, 0))
+            caption = label("佩戴状态", 15)
+            caption.setFixedHeight(50)
+            status_row.addWidget(caption, 1)
+            self.reading = label(self.ear_details, 15, "muted")
+            status_row.addWidget(self.reading)
+            stack.addWidget(status_card)
+            toggle_card = group()
+            line = layout(toggle_card, margin=(20, 7, 20, 7))
+            toggle_label = label("摘耳暂停", 15)
+            toggle_label.setFixedHeight(36)
+            line.addWidget(toggle_label, 1)
             self.pause = Toggle()
             self.pause.setAccessibleName("摘耳暂停")
             self.pause_epoch = self.p["epoch"]
@@ -275,15 +335,8 @@ class Headphones(AirPods):
             self.pause.setEnabled(self.can_pause)
             self.pause.clicked.connect(lambda _, epoch=self.pause_epoch: self.media(epoch))
             line.addWidget(self.pause)
-            stack.addLayout(line)
-            note(stack, "仅在当前耳机会话内生效。" if self.can_pause else
-                 "需要已连接且支持入耳检测的真实耳机。")
-            dialog.finished.connect(lambda _: setattr(self, "pause", None))
-        if key == "音频与路径" and "off" in self.p["allowed"] and not self.p["pending"]:
-            epoch = self.p["epoch"]
-            def turn_off():
-                self.submit("mode", epoch=epoch, mode="off")
-                dialog.accept()
-            stack.addWidget(button("关闭噪声控制", "link", turn_off))
-        stack.addWidget(button("完成", "action", dialog.accept))
-        dialog.open()
+            stack.addWidget(toggle_card)
+            hint = note(stack, "仅在当前耳机会话内生效。" if self.can_pause else
+                        "需要已连接且支持入耳检测的真实耳机。")
+            hint.setContentsMargins(20, 0, 20, 0)
+        self.open_subpage()

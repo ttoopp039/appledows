@@ -233,11 +233,23 @@ def reconnect(address):
         raise OSError("not a paired audio device")
     if device.connected:
         return
+    _audio_link(address, True)
+
+
+def release_audio(address):
+    device = devices().get(address)
+    if not device or not device.audio or device.product is None:
+        raise OSError("paired AirPods unavailable")
+    if device.connected:
+        _audio_link(address, False)
+
+
+def _audio_link(address, connect):
     with _enumerator() as (ole, enum):
         issued = False
         # KSPROPSETID_BtAudio, KSPROPERTY_ONESHOT_RECONNECT, KSPROPERTY_TYPE_GET
         prop = (c.c_ubyte * 24).from_buffer_copy(
-            UUID("7fa06c40-b8f6-4c7e-8556-e8c33a12e54d").bytes_le + bytes(4) + b"\1\0\0\0")
+            UUID("7fa06c40-b8f6-4c7e-8556-e8c33a12e54d").bytes_le + int(not connect).to_bytes(4, "little") + b"\1\0\0\0")
         for path in _filters(ole, enum, _paired_container(address)):
             with _com() as device, _com() as control:
                 if (_call(enum, 5, c.c_wchar_p(path), c.pointer(device)) >= 0
@@ -268,15 +280,22 @@ def service_pid():
     return None
 
 
+class LinkLost(ValueError):
+    """The service confirmed physical loss, distinct from an AAP close."""
+
+
 class Pipe:
     """One local verified message pipe. No child process or driver elevation."""
 
-    def __init__(self, address):
+    def __init__(self, address, *, lease_pid=None):
         endpoint = service_pid()
         if not endpoint:
             raise ValueError("appledows 蓝牙服务未运行，当前仅支持查看")
         # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
         pid, pipe = endpoint
+        self.endpoint = endpoint
+        if lease_pid is not None and endpoint != (lease_pid, "PodDeskBluetooth.Aap"):
+            raise OSError("service changed")
         self.handle = win.CreateFile(r"\\.\pipe" + "\\" + pipe, win.GENERIC_READ | win.GENERIC_WRITE,
                                      0, 0, win.OPEN_EXISTING, win.FILE_FLAG_OVERLAPPED | 0x110000, 0)
         try:
@@ -285,7 +304,7 @@ class Pipe:
                     or server.value != pid or service_pid() != endpoint):
                 raise ValueError("无法验证耳机服务身份")
             win.SetNamedPipeHandleState(self.handle, win.PIPE_READMODE_MESSAGE, None, None)
-            self.write(b"AP" + address.to_bytes(8, "little"))
+            self.write((b"SR" if lease_pid is not None else b"AP") + address.to_bytes(8, "little"))
         except Exception:
             self.close()
             raise

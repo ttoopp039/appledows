@@ -9,10 +9,16 @@ from poddesk import __version__
 from poddesk.engine import ENGINE, verified
 
 ROOT = Path(__file__).resolve().parent
-DIST = ROOT / "dist" / f"appledows-{__version__}-rust"
+SWITCH_DEMO = __name__ == "__main__" and sys.argv[1:] == ["--switch-demo"]
+CUSTOM_FLAVOR = sys.argv[2] if (__name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--flavor") else None
+FLAVOR = "smart-switch-demo16" if SWITCH_DEMO else (CUSTOM_FLAVOR or "rust")
+DIST = ROOT / "dist" / f"appledows-{__version__}-{FLAVOR}"
+WORK = ROOT / "build" / ("switch-demo" if SWITCH_DEMO else (f"work-{CUSTOM_FLAVOR}" if CUSTOM_FLAVOR else ""))
+if not SWITCH_DEMO and not CUSTOM_FLAVOR:
+    WORK = ROOT / "build"
 os.chdir(ROOT)
-ICON = ROOT / "build" / "appledows-app.ico"
-ICON.parent.mkdir(exist_ok=True)
+ICON = WORK / "appledows-app.ico"
+ICON.parent.mkdir(exist_ok=True, parents=True)
 
 
 def prepare_engine():
@@ -63,7 +69,8 @@ def make_icon():
         data.extend(png)
     ICON.write_bytes(header + data)
     version = tuple(map(int, __version__.split("."))) + (0,)
-    info = dict(FileDescription="appledows", ProductName="appledows",
+    description = "appledows Smart Switch Demo" if SWITCH_DEMO else "appledows"
+    info = dict(FileDescription=description, ProductName="appledows",
                 FileVersion=__version__, ProductVersion=__version__,
                 InternalName="appledows", OriginalFilename="appledows.exe")
     resource = VSVersionInfo(ffi=FixedFileInfo(filevers=version, prodvers=version), kids=[
@@ -75,7 +82,7 @@ def make_icon():
 def notices(root):
     folder = root / "notices"
     folder.mkdir(exist_ok=True)
-    shutil.copytree(ROOT / "build/backend-notices", folder / "backend")
+    shutil.copytree(WORK / "backend-notices", folder / "backend")
     for dist in metadata.distributions():
         name = dist.name.lower()
         if name in ("shiboken6", "pyside6-essentials", "psutil", "pyinstaller") or name.startswith("winrt"):
@@ -110,7 +117,10 @@ def bundle_wireless(root):
 
 
 def bundle_bluetooth(root):
-    binary = ROOT / "build" / "poddesk-bluetooth.exe"
+    candidate = ROOT / "build" / "smart-switch-0.7.5" / "poddesk-bluetooth.exe"
+    binary = candidate if candidate.is_file() else ROOT / "build" / "poddesk-bluetooth.exe"
+    if SWITCH_DEMO and not candidate.is_file():
+        raise FileNotFoundError("The test build requires PodDeskBluetooth 0.7.5")
     if not binary.is_file():
         print("No local Bluetooth service binary. Building the desktop client only.")
         return
@@ -125,19 +135,24 @@ def bundle_bluetooth(root):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] and not SWITCH_DEMO and not CUSTOM_FLAVOR and sys.argv[1:] != ["--prepare-engine"]:
+        raise SystemExit("Usage: build.py [--switch-demo | --flavor <name> | --prepare-engine]")
     prepare_engine()
     if sys.argv[1:] == ["--prepare-engine"]:
         raise SystemExit(0)
     from build_backend import build_backend
-    build_backend(notices=ROOT / "build/backend-notices")
+    build_backend(notices=WORK / "backend-notices")
+    args = ["--workpath", str(WORK), "--specpath", str(WORK)] if (SWITCH_DEMO or CUSTOM_FLAVOR) else []
+    entry = ROOT / ("switch_demo.py" if SWITCH_DEMO else "main.py")
     make_icon()
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
-                    "--distpath", str(DIST),
+                    "--distpath", str(DIST), *args,
                     "--name", "appledows", "--icon", str(ICON), "--noupx",
                     "--version-file", str(ICON.with_suffix(".txt")),
-                    "--add-data", "frontend/*.svg;frontend", "--add-data", "frontend/airpods-pro.png;frontend",
+                    "--add-data", f"{ROOT}/frontend/*.svg;frontend",
+                    "--add-data", f"{ROOT}/frontend/airpods-pro.png;frontend",
                     "--hidden-import", "PySide6.QtSvg",
-                    "--collect-all", "winrt", "--exclude-module", "pytest", "main.py"], check=True)
+                    "--collect-all", "winrt", "--exclude-module", "pytest", str(entry)], check=True)
     root = DIST / "appledows"
     target = root / "transfer"
     target.mkdir()
@@ -147,12 +162,15 @@ if __name__ == "__main__":
     notices(root)
     bundle_bluetooth(root)
     bundle_wireless(root)
+    if SWITCH_DEMO:
+        shutil.copyfile(ROOT / "docs/SWITCH_DEMO.md", root / "智能流转测试说明.txt")
     exe = root / "appledows.exe"
     subprocess.run([exe, "--check-adapters"], check=True, timeout=20)
-    subprocess.run([exe, "--demo", "--screenshot", ROOT / "build" / "preview.png"], check=True, timeout=20)
-    subprocess.run([exe, "--demo", "--page", "pods", "--screenshot", ROOT / "build" / "ear.png"],
+    subprocess.run([exe, "--demo", "--page", "send", "--screenshot", WORK / "preview.png"],
                    check=True, timeout=20)
-    subprocess.run([exe, "--demo", "--page", "wifi", "--screenshot", ROOT / "build" / "wifi.png"],
+    subprocess.run([exe, "--demo", "--page", "pods", "--screenshot", WORK / "ear.png"],
+                   check=True, timeout=20)
+    subprocess.run([exe, "--demo", "--page", "wifi", "--screenshot", WORK / "wifi.png"],
                    check=True, timeout=20)
     import hashlib
     archive = Path(shutil.make_archive(str(DIST) + "-Windows-x64", "zip", DIST, "appledows"))

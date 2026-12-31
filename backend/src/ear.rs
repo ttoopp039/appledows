@@ -74,6 +74,7 @@ fn cells_view<'py>(
 struct AapSession {
     #[pyo3(get)]
     epoch: String,
+    routing: crate::routing::Route,
     name: String,
     pid: u16,
     model: &'static str,
@@ -104,6 +105,7 @@ impl AapSession {
             pid,
             name,
             epoch,
+            routing: Default::default(),
             start,
             model: model(pid).unwrap_or("AirPods"),
             first_report: None,
@@ -145,6 +147,7 @@ impl AapSession {
 
     fn receive(&mut self, packet: &[u8], now: f64) -> PyResult<()> {
         self.tick(now)?;
+        self.routing.receive(packet);
         let Some(body) = packet.strip_prefix(&HEADER) else {
             return Ok(());
         };
@@ -217,6 +220,36 @@ impl AapSession {
             _ => {}
         }
         Ok(())
+    }
+
+    fn service_event(&mut self, msg: &[u8]) {
+        self.routing.service(msg);
+    }
+
+    fn route_reset(&mut self) {
+        self.routing.reset();
+    }
+
+    #[pyo3(signature = (now, epoch, command, audio, options, pause_other=false, muted=false))]
+    fn route_step(
+        &mut self,
+        now: f64,
+        epoch: &str,
+        command: &str,
+        audio: (bool, bool, bool, bool, bool),
+        options: (bool, bool, bool, bool, u32),
+        pause_other: bool,
+        muted: bool,
+    ) -> PyResult<&'static str> {
+        if self.epoch != epoch || !self.ready(now) || !now.is_finite() {
+            return Err(stale());
+        }
+        let worn = self.ears.contains(&Some(true)) && self.ear_detection != Some(false);
+        Ok(self.routing.step(now, command, worn, audio, options, pause_other, muted))
+    }
+
+    fn route_view<'py>(&self, py: Python<'py>, now: f64) -> PyResult<Bound<'py, PyDict>> {
+        self.routing.view(py, now)
     }
 
     fn allowed(&self, now: f64) -> Vec<&'static str> {

@@ -105,6 +105,70 @@ impl Controller {
         Err(invalid("耳机已不在列表中"))
     }
 
+    fn smart_switch(&self, host: Host<'_>, cmd: Dict<'_>) -> PyResult<()> {
+        if self.demo || !self.generations.contains_key("ear") {
+            return Err(stale());
+        }
+        let action = field(cmd, "action")?;
+        let epoch = field(cmd, "epoch")?;
+        let device = field(cmd, "device")?;
+        let settings = PyDict::new(cmd.py());
+        match action.as_str() {
+            "configure" => {
+                let obj = cmd.get_item("settings")?.ok_or_else(stale)?;
+                for (key, v) in obj.cast::<PyDict>()?.iter() {
+                    let k = key.extract::<String>()?;
+                    let valid = match k.as_str() {
+                        "smart_switch_enabled"
+                        | "auto_claim"
+                        | "pause_other"
+                        | "auto_reconnect"
+                        | "auto_release"
+                        | "ignore_notifications"
+                        | "release_when_idle" => v.is_instance_of::<pyo3::types::PyBool>(),
+                        "idle_release_timeout" => {
+                            v.is_exact_instance_of::<pyo3::types::PyInt>()
+                                && v.extract::<u32>().is_ok_and(|n| (30..=1800).contains(&n))
+                        }
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(invalid("流转设置无效"));
+                    }
+                    settings.set_item(k, v)?;
+                }
+                if settings.is_empty() {
+                    return Err(stale());
+                }
+            }
+            "claim" | "release" | "disconnect" | "prepare_dual" if !cmd.contains("settings")? => {}
+            _ => return Err(invalid("未知流转操作")),
+        }
+        let pods = host.getattr("pods")?;
+        let p = pods.cast::<PyDict>()?;
+        if epoch != field(p, "epoch")? {
+            return Err(stale());
+        }
+        let disabling = optional::<bool>(&settings, "smart_switch_enabled")? == Some(false);
+        for row in pods.get_item("devices")?.try_iter()? {
+            let item = row?;
+            let d = item.cast::<PyDict>()?;
+            if field(d, "key")? == device
+                && field(d, "kind")? == "paired"
+                && flag(d, "selected")?
+                && (disabling
+                    || (flag(d, "active")?
+                        && !epoch.is_empty()
+                        && field(p, "source")? == "aap"
+                        && field(p, "link")? == "ready"))
+            {
+                player(host, "ear")?.call_method1("smart", (device, epoch, action, settings))?;
+                return Ok(());
+            }
+        }
+        Err(stale())
+    }
+
     fn ear_control(&mut self, host: Host<'_>, cmd: Dict<'_>, media: bool) -> PyResult<()> {
         let pods = host.getattr("pods")?;
         let p = pods.cast::<PyDict>()?;
@@ -232,6 +296,7 @@ impl Controller {
                     self.start(host, "ear", false, true, now)?;
                 }
             }
+            "smart_switch" => self.smart_switch(host, cmd)?,
             "ear_search" => {
                 if host.getattr("pods")?.get_item("link")?.eq("waiting")? {
                     self.stop(host, "ear", "未开启", now)?;

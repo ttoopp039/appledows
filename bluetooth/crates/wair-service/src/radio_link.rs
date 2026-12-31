@@ -880,7 +880,8 @@ impl RadioLink {
                     lock(&self.live).remove(&u.seq);
                     return Ok(());
                 } else {
-                    let (error, got) = self.device.write(iface, pipe, &u.data);
+                    let did = if acl { self.hci.windows_did(&u.data) } else { None };
+                    let (error, got) = self.device.write(iface, pipe, did.as_deref().unwrap_or(&u.data));
                     c.got = got;
                     if acl && error == 0 {
                         let line = lock(&self.acl_timing).note(u.arrived_ms, self.clock.now_ms());

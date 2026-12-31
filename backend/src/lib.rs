@@ -2,6 +2,7 @@
 //! retained here. The adapter host is borrowed only for the current operation.
 mod commands;
 mod ear;
+mod routing;
 mod networks;
 mod transfers;
 mod wireless;
@@ -325,6 +326,7 @@ impl Controller {
 #[pymodule]
 fn _backend(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ear::register(m)?;
+    m.add_class::<routing::WakeIntent>()?;
     networks::register(m)?;
     m.add_class::<Controller>()?;
     m.add("FINAL", transfers::FINAL.to_vec())?;

@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "pyo3",
+ "wair-ipc",
 ]
 
 [[package]]
@@ -225,3 +226,7 @@ name = "unindent"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2734a9ebeb5b6c72e53d2d1ef57ad41d1a4a9940fc87439f194d6f007da1bc34"
+
+[[package]]
+name = "wair-ipc"
+version = "0.7.0"

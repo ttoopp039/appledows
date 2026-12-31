@@ -27,7 +27,7 @@ use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
+    GetNamedPipeClientProcessId, ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE,
     PIPE_UNLIMITED_INSTANCES,
 };
 use windows_sys::Win32::System::Threading::{
@@ -328,6 +328,8 @@ pub trait AapHost: Send + Sync + 'static {
     /// Opens the AAP channel to `address`: a Win32 error (0 = open, see `wair_ipc::error`) and the
     /// channel. `gone` is cancelled when the app goes away or the service stops meanwhile.
     fn open(&self, address: u64, gone: &StopToken) -> (u32, Option<Arc<Self::Channel>>);
+    fn lease(&self, _address: u64, _enable: bool) -> bool { false }
+    fn route(&self, _channel: &Self::Channel, _op: wair_ipc::routing::Operation) {}
     /// Sends one AAP packet; false when the channel is gone.
     fn send(&self, channel: &Self::Channel, packet: &[u8]) -> bool;
     /// One HD voice message (`aap::VOICE_CONTROL`, `VOICE_DOWNLINK` or `VOICE_SILENCE`).
@@ -349,7 +351,8 @@ impl<H: AapHost> AapPipeServer<H> {
     fn run_on(&self, name: &str, sddl: &'static str, stop: &StopToken) -> io::Result<JoinHandle<()>> {
         let host = Arc::clone(&self.host);
         let serve_stop = stop.clone();
-        accept(name, sddl, PIPE_UNLIMITED_INSTANCES, AAP_OUT_BUFFER, stop, move |pipe| serve_aap(&host, &pipe, &serve_stop))
+        let clients = Mutex::new(RoutingClients::default());
+        accept(name, sddl, PIPE_UNLIMITED_INSTANCES, AAP_OUT_BUFFER, stop, move |pipe| serve_aap(&host, &pipe, &serve_stop, &clients))
     }
 }
 
@@ -368,15 +371,44 @@ fn poddesk_commands_only() {
     assert!(allowed_packet(&[0,0,4,0,1,0,2,0,0,0,0,0,0,0,0,0]));
     assert!(allowed_packet(&[4,0,4,0,0x4d,0,255,0,0,0,0,0,0,0]));
     assert!(allowed_packet(&[4,0,4,0,15,0,255,255,255,255]));
+    for cmd in [&[0xf4,1,2,0][..], &[0xf4,2,2], &[0xf4,1,4], &[4,0,4,0,9,0,6,1,0,0,0], &[4,0,4,0,16,0]] {
+        assert!(!allowed_packet(cmd));
+        assert!(wair_ipc::routing::Operation::decode(cmd).is_none());
+    }
     for value in 0..=255 {
         assert_eq!(allowed_packet(&[4,0,4,0,9,0,13,value,0,0,0]), (1..=4).contains(&value));
         assert!(!allowed_packet(&[4,0,4,0,9,0,10,value,0,0,0]));
     }
 }
 
-fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken) -> io::Result<()> {
+#[derive(Default)]
+struct RoutingClients {
+    open: std::collections::HashMap<u64, u32>,
+    lease: Option<(u64, u32)>,
+}
+
+fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken, clients: &Mutex<RoutingClients>) -> io::Result<()> {
+    let mut pid = 0;
+    // SAFETY: the connected pipe and out parameter live throughout the call.
+    if unsafe { GetNamedPipeClientProcessId(pipe.handle, &mut pid) } == 0 { pid = 0; }
     let mut buffer = vec![0u8; aap::MAX_PACKET + 16];
     let n = pipe.read_message(&mut buffer, Some(stop), Some(HELLO_TIMEOUT))?;
+    // A separate lifetime on the same verified pipe name, never forwarded as AAP.
+    if n == 10 && buffer.starts_with(b"SR") {
+        let address = u64::from_le_bytes(buffer[2..10].try_into().unwrap());
+        {
+            let mut clients = lock(clients);
+            if pid == 0 || clients.open.get(&address) != Some(&pid) || clients.lease.is_some()
+                || !(1..0xffff_ffff_ffff).contains(&address) || !host.lease(address, true) { return Ok(()); }
+            clients.lease = Some((address, pid));
+        }
+        let result = pipe.write(&[0xf5, 1, 1], Some(stop))
+            .and_then(|_| pipe.read_message(&mut buffer, Some(stop), None));
+        let mut clients = lock(clients);
+        clients.lease = None;
+        host.lease(address, false);
+        return result.map(|_| ());
+    }
     let Some(address) = (n == aap::HELLO_LEN).then(|| aap::parse_hello(&buffer[..n])).flatten() else {
         log::warn!(target: "aap", "bad first message ({n} bytes)");
         return Ok(());
@@ -402,8 +434,10 @@ fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken
         })?;
     }
     let (error, channel) = host.open(address, &gone);
+    if channel.is_some() { lock(clients).open.insert(address, pid); }
     if let Err(e) = pipe.write(&aap::FromService::OpenResult(error).encode(), Some(stop)) {
         if let Some(ch) = &channel {
+            lock(clients).open.remove(&address);
             host.close(ch);
         }
         return Err(e);
@@ -431,6 +465,7 @@ fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken
     let writer = match writer {
         Ok(w) => w,
         Err(e) => {
+            lock(clients).open.remove(&address);
             host.close(&channel);
             return Err(e);
         }
@@ -439,6 +474,11 @@ fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken
     while let Ok(Ok(m)) = next.recv() {
         if m.is_empty() {
             break;
+        }
+        if let Some(op) = wair_ipc::routing::Operation::decode(&m) {
+            if lock(clients).lease != Some((address, pid)) { break; }
+            host.route(&channel, op);
+            continue;
         }
         match aap::ToService::decode(&m) {
             Ok(aap::ToService::Packet(p)) => {
@@ -451,6 +491,7 @@ fn serve_aap<H: AapHost>(host: &Arc<H>, pipe: &Arc<ServerPipe>, stop: &StopToken
         }
     }
     drop(next);
+    lock(clients).open.remove(&address);
     host.close(&channel);
     let _ = writer.join();
     Ok(())
@@ -866,6 +907,8 @@ mod tests {
         channel: Mutex<Option<Arc<FakeChannel>>>,
         packets: Mutex<Vec<Vec<u8>>>,
         voice: Mutex<Vec<Vec<u8>>>,
+        leased: AtomicUsize,
+        queries: AtomicUsize,
         closed: AtomicUsize,
     }
 
@@ -884,6 +927,17 @@ mod tests {
             (0, Some(ch))
         }
 
+        fn lease(&self, address: u64, enable: bool) -> bool {
+            assert_eq!(address, ADDRESS);
+            self.leased.store(enable as usize, Ordering::SeqCst);
+            true
+        }
+
+        fn route(&self, _: &FakeChannel, op: wair_ipc::routing::Operation) {
+            assert!(op == wair_ipc::routing::Operation::Query);
+            self.queries.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn send(&self, _: &FakeChannel, packet: &[u8]) -> bool {
             lock(&self.packets).push(packet.to_vec());
             true
@@ -898,6 +952,31 @@ mod tests {
     }
 
     const ADDRESS: u64 = 0x0011_2233_4455;
+
+    #[test]
+    fn smart_routes_require_a_second_live_pipe_and_never_forward_raw_frames() {
+        let name = unique("smart");
+        let host = Arc::new(FakeAap::default());
+        let stop = StopToken::new();
+        let t = AapPipeServer::new(Arc::clone(&host)).run_on(&name, TEST_SDDL, &stop).unwrap();
+        let control = Client::open(&name);
+        control.send(&aap::hello(ADDRESS));
+        assert_eq!(control.recv_ok(), [2,0,0,0,0]);
+        let lease = Client::open(&name);
+        let mut hello = aap::hello(ADDRESS);
+        hello[..2].copy_from_slice(b"SR");
+        lease.send(&hello);
+        assert_eq!(lease.recv_ok(), [245,1,1]);
+        control.send(&[244,1,0]);
+        eventually("query", || host.queries.load(Ordering::SeqCst) == 1);
+        drop(lease);
+        eventually("released", || host.leased.load(Ordering::SeqCst) == 0);
+        control.send(&[4,0,4,0,9,0,6,1,0,0,0]);
+        eventually("closed", || host.closed.load(Ordering::SeqCst) == 1);
+        assert!(lock(&host.packets).is_empty());
+        stop.cancel();
+        t.join().unwrap();
+    }
 
     #[test]
     fn aap_pipe_opens_exchanges_and_ends_the_channel() {

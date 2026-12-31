@@ -23,7 +23,8 @@ def token():
 
 
 def empty_pods():
-    return dict(source="none", link="unavailable", epoch="", name="", model="", cells=[],
+    from .ear.routing import empty_route
+    return dict(smart_switch=empty_route(), source="none", link="unavailable", epoch="", name="", model="", cells=[],
                 in_ear=[None, None], reported=None, shown=None, allowed=[], pending=None,
                 case_event="", issue="", devices=[])
 

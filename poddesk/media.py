@@ -52,7 +52,10 @@ class Media:
 
     def update(self, p):
         ears = p["in_ear"]
-        match = p.get("default_output") is True and p["epoch"] == self.epoch
+        route = p.get("smart_switch", {})
+        safe = not route.get("enabled") or (route.get("ownership") == "local"
+                and route.get("state") in ("playing_local", "connected_idle"))
+        match = safe and p.get("default_output") is True and p["epoch"] == self.epoch
         both = all(ears) if match and None not in ears and len(ears) == 2 else None
         self.sample = (time.monotonic(), both)
 
@@ -83,3 +86,52 @@ class Media:
         except Exception:
             if not self.closed.is_set():
                 self.failed()
+
+
+class RoutePause:
+    """Short-lived right to undo one successful GSMTC pause, in one apartment."""
+    def __init__(self):
+        self.owned = None
+        self.until = 0
+
+    def observe(self, current, now):
+        if self.owned is not None and (current != self.owned or now > self.until or
+                int(current.get_playback_info().playback_status) != 5):
+            self.owned = None
+
+    async def pause(self, current, now):
+        self.owned = None
+        if current is None:
+            return False
+        info = current.get_playback_info()
+        if (int(info.playback_status) == 4 and info.controls.is_pause_enabled
+                and await current.try_pause_async()):
+            self.owned, self.until = current, now + 15
+            return True
+        return False
+
+    async def pause_confirmed(self, current, now, get_current, valid):
+        """An accepted request is not proof that the same player paused."""
+        if not valid() or get_current() != current or not await self.pause(current, now):
+            return False
+        for _ in range(9):
+            if not valid() or get_current() != current:
+                break
+            status = int(current.get_playback_info().playback_status)
+            if status == 5:
+                return True
+            if status == 3:
+                self.owned = None
+                return True
+            await asyncio.sleep(.05)
+        self.owned = None
+        return False
+
+    async def resume(self, current, now):
+        self.observe(current, now)
+        if self.owned is None:
+            return False
+        self.owned = None
+        if current.get_playback_info().controls.is_play_enabled:
+            return await current.try_play_async()
+        return False

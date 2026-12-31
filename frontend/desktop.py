@@ -65,14 +65,17 @@ class Settings(SettingsPage):
 
 
 class MainWindow(Preview):
-    def __init__(self, dispatch):
+    def __init__(self, dispatch, *, switch_demo=False):
         self.dispatch = dispatch
         self.state = {}
         self.pair = None
         self.last_wifi_scan = float("-inf")
         self.scan_pending = False
         super().__init__(pages=self.pages)
-        self.setWindowTitle("appledows")
+        self.app_title = f"appledows {__version__} · 音频流转测试版" if switch_demo else "appledows"
+        self.setWindowTitle(self.app_title)
+        from .smart_switch import SmartSwitch
+        self.switch = SmartSwitch(self.pods)
         self.settings = Settings(32, self.submit)
         self.body.layout().addWidget(self.settings)
         self.settings.hide()
@@ -137,8 +140,9 @@ class MainWindow(Preview):
         old = self.state
         self.state = view
         self.body.setEnabled(True)
-        self.setWindowTitle("appledows · 离线演示" if view["demo"] else "appledows")
+        self.setWindowTitle(self.app_title + (" · 离线演示" if view["demo"] else ""))
         if old and old["demo"] != view["demo"]:
+            self.close_subpage()
             if modal := QApplication.activeModalWidget():
                 modal.close()
             self.changed(self.page)
@@ -146,6 +150,7 @@ class MainWindow(Preview):
         if self.page == "history" or old.get("demo") != view["demo"]:
             self.history.sync(view)
         self.pods.sync(view)
+        self.switch.sync()
         current_wifi = view["wifi"]
         previous_wifi = old.get("wifi", {})
         if current_wifi != previous_wifi and not current_wifi["busy"]:
